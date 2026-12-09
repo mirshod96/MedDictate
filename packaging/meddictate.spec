@@ -58,6 +58,7 @@ def add_metadata(*pkgs: str) -> None:
 # --- движок распознавания ------------------------------------------------------------------
 if IS_ARM_MAC:
     add_all("mlx", "mlx_whisper", "tiktoken", "tiktoken_ext")
+    hiddenimports += ["scipy.signal", "numba"]
 else:
     add_all("faster_whisper", "ctranslate2", "tokenizers", "av", "onnxruntime")
 
@@ -90,7 +91,9 @@ a = Analysis(
     hiddenimports=hiddenimports,
     runtime_hooks=runtime_hooks,
     # pkg_resources: webrtcvad импортирует его только для Python < 3.8, а хук PyInstaller для него ломается
-    excludes=["tkinter", "matplotlib", "torch", "tensorflow", "IPython", "jupyter", "pytest", "scipy",
+    # scipy НЕ исключать: mlx_whisper.timing импортирует scipy.signal и numba при загрузке.
+    # torch исключён: он нужен mlx_whisper только для конвертации моделей (torch_whisper.py), не для работы.
+    excludes=["tkinter", "matplotlib", "torch", "tensorflow", "IPython", "jupyter", "pytest",
               "pkg_resources", "setuptools"],
     noarchive=False,
 )
