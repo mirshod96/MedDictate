@@ -448,6 +448,9 @@ class MobileMicServer:
     def preview(self, text: str) -> None:
         self.push({"type": "text", "text": text})
 
+    def partial(self, text: str) -> None:
+        self.push({"type": "partial", "text": text})
+
     def profiles(self, names: list, active: str) -> None:
         if self._ws is not None:
             self.push(self._config_message())

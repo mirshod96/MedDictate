@@ -26,7 +26,7 @@ class TextInserter:
                     self._insert_text(op.value)
                 elif op.kind == "key":
                     self.platform.send_key(op.value)
-                    time.sleep(0.03)
+                    time.sleep(0.004 if op.value == "backspace" else 0.03)   # серия исправлений — быстро
 
     def _insert_text(self, text: str) -> None:
         if self.cfg.newline_key and "\n" in text:      # веб-формы МИС: перенос — клавишей

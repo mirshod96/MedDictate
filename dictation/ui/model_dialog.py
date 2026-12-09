@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import shutil
+import time
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
@@ -106,7 +107,9 @@ class ModelDialog(QDialog):
         self.ok_btn.setEnabled(False)
         self.progress.setVisible(True)
         self.progress.setRange(0, 1000)
-        self.status.setText(f"Загрузка {m.repo}… Окно можно не закрывать — это займёт несколько минут.")
+        self._speed_samples = []
+        self.status.setText(f"Загрузка {m.repo}… Нужна только один раз; при обрыве загрузка продолжится "
+                            "с места остановки.")
         model_manager.download(self.cfg, m, lambda err: self._signals.finished.emit(err or ""))
         self._timer.start(500)
 
@@ -117,7 +120,18 @@ class ModelDialog(QDialog):
         done = model_manager.dir_size(model_manager.model_path(self.cfg, m)) / 1e9
         frac = min(done / m.size_gb, 0.99) if m.size_gb else 0
         self.progress.setValue(int(frac * 1000))
-        self.progress.setFormat(f"{done:.2f} из ~{m.size_gb:.1f} ГБ")
+        now = time.monotonic()
+        self._speed_samples = [(t, d) for t, d in self._speed_samples if now - t < 10] + [(now, done)]
+        (t0, d0), (t1, d1) = self._speed_samples[0], self._speed_samples[-1]
+        speed = (d1 - d0) / (t1 - t0) if t1 > t0 else 0.0           # ГБ/с за последние ~10 с
+        text = f"{done:.2f} из ~{m.size_gb:.1f} ГБ"
+        if speed > 0:
+            left = max(m.size_gb - done, 0) / speed
+            text += f"  ·  {speed * 1000:.1f} МБ/с  ·  осталось ~{int(left // 60)} мин {int(left % 60)} с"
+            if left > 30 * 60 and m.size_gb > 1.0:
+                self.status.setText("Медленный интернет: загрузка займёт больше 30 минут. Можно отменить и "
+                                    "выбрать модель поменьше (4-bit / Small) — качество чуть ниже.")
+        self.progress.setFormat(text)
 
     def _on_finished(self, error: str) -> None:
         self._timer.stop()

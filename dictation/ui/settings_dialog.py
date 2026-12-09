@@ -180,6 +180,16 @@ class SettingsDialog(QDialog):
         self.auto_cap = QCheckBox("Заглавная буква в начале предложения")
         self.auto_cap.setChecked(self.cfg.text.auto_capitalize)
         f.addRow(self.auto_cap)
+        self.fillers = QCheckBox("Убирать слова-паразиты и звуки-паузы («угу», «ага», «эээ», «ммм»)")
+        self.fillers.setChecked(self.cfg.text.remove_fillers)
+        f.addRow(self.fillers)
+        self.live = QCheckBox("Показывать текст, пока вы говорите (предпросмотр на панели и телефоне)")
+        self.live.setChecked(self.cfg.ui.live_preview)
+        f.addRow(self.live)
+        self.live_insert = QCheckBox("Живой ввод: печатать текст в поле прямо во время речи "
+                                     "(в конце фразы исправляется автоматически)")
+        self.live_insert.setChecked(self.cfg.ui.live_insert)
+        f.addRow(self.live_insert)
         if backend == "faster-whisper":
             self.device = QComboBox()
             for code, title in (("auto", "Автоматически"), ("cuda", "Видеокарта NVIDIA (CUDA)"), ("cpu", "Процессор")):
@@ -218,6 +228,7 @@ class SettingsDialog(QDialog):
         f.addRow("Фильтр шума (VAD):", self.vad)
         self.silence = QSpinBox()
         self.silence.setRange(300, 3000)
+        self.silence.setToolTip("Меньше — текст появляется быстрее, но длинные паузы в речи делят фразу")
         self.silence.setSingleStep(100)
         self.silence.setSuffix(" мс")
         self.silence.setValue(self.cfg.audio.silence_ms_to_end)
@@ -311,6 +322,9 @@ class SettingsDialog(QDialog):
         t = r.setdefault("text", {})
         t["strip_auto_punctuation"] = not self.auto_punct.isChecked()
         t["auto_capitalize"] = self.auto_cap.isChecked()
+        t["remove_fillers"] = self.fillers.isChecked()
+        r["ui"]["live_preview"] = self.live.isChecked()
+        r["ui"]["live_insert"] = self.live_insert.isChecked()
         if hasattr(self, "device"):
             r.setdefault("stt", {})["device"] = self.device.currentData()
         a = r.setdefault("audio", {})

@@ -50,6 +50,7 @@
   #lastText { min-height: 60px; font-size: 15px; color: #d7dade; white-space: pre-wrap; word-break: break-word;
     -webkit-user-select: text; user-select: text; }
   #lastText .old { color: var(--muted); }
+  #partial { color: #8ab4f8; font-style: italic; min-height: 20px; margin-top: 6px; }
   .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
   .grid button, .primary { border: 0; border-radius: 12px; background: var(--panel2); color: var(--text);
     padding: 14px 6px; font-size: 15px; font-weight: 600; min-height: 52px; }
@@ -115,6 +116,7 @@
   <section>
     <h2>Последний текст</h2>
     <div id="lastText"></div>
+    <div id="partial"></div>
   </section>
 
   <section>
@@ -183,7 +185,7 @@ registerProcessor('pcm16k', PcmProcessor);`;
 
 const TARGET_RATE = 16000;
 const CHUNK = 1600;                    // 100 мс на сообщение
-const STOP_TAIL_MS = 250;              // досылаем «хвост», чтобы не обрезать последнее слово
+const STOP_TAIL_MS = 200;              // досылаем «хвост», чтобы не обрезать последнее слово
 const STATUS = {
   loading: ['#1e88e5', 'Загрузка модели'], ready: ['#43a047', 'Готов'], recording: ['#e53935', 'Запись'],
   recognizing: ['#fb8c00', 'Распознавание'], paused: ['#9e9e9e', 'Пауза'], error: ['#8e24aa', 'Ошибка'],
@@ -302,7 +304,8 @@ function handle(msg) {
       if (!msg.recording && S.recording && !S.stopTimer) { S.recording = false; renderRec(); }
       break;
     case 'status': setStatus(msg.status, msg.detail); break;
-    case 'text': showText(msg.text); break;
+    case 'text': $('partial').textContent = ''; showText(msg.text); break;
+    case 'partial': $('partial').textContent = msg.text ? '🎙 ' + msg.text : ''; break;
     case 'source': sourceHint(msg.source); break;
     case 'error': toast(msg.message, 5000); break;
     case 'recording':                      // запись включили/выключили хоткеем на ПК

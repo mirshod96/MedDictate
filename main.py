@@ -98,12 +98,18 @@ def main() -> int:
         return 0
 
     from dictation import APP_NAME, __version__, model_manager, paths
+    from dictation.config import migrate_config_file
     config_path = Path(args.config).resolve() if args.config else paths.ensure_user_files()
     setup_logging(paths.logs_dir())
+    try:
+        migrate_config_file(config_path)
+    except Exception:  # noqa: BLE001
+        logging.getLogger("main").exception("Не удалось обновить config.json")
     log = logging.getLogger("main")
     log.info("%s %s запускается (%s, frozen=%s)", APP_NAME, __version__, sys.platform, paths.IS_FROZEN)
 
     from PyQt6.QtCore import QLockFile
+    from PyQt6.QtNetwork import QLocalServer, QLocalSocket
     from PyQt6.QtGui import QIcon
     from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
@@ -113,9 +119,19 @@ def main() -> int:
     app.setWindowIcon(QIcon(str(paths.resource("assets", "icon.png"))))
     app.setQuitOnLastWindowClosed(False)            # приложение живёт в строке меню / трее
 
+    import getpass
+    instance_name = f"{APP_NAME}-{getpass.getuser()}"   # os.getlogin() падает при запуске из Finder
     lock = QLockFile(str(paths.user_dir() / "meddictate.lock"))
     if not lock.tryLock(3000):                      # 3 с — успевает завершиться процесс при перезапуске
-        QMessageBox.information(None, APP_NAME, f"{APP_NAME} уже запущен — значок в строке меню (трее).")
+        # уже запущено: просим первую копию показать панель (если её скрыли или значок не виден)
+        sock = QLocalSocket()
+        sock.connectToServer(instance_name)
+        if sock.waitForConnected(1000):
+            sock.write(b"show")
+            sock.waitForBytesWritten(1000)
+            sock.disconnectFromServer()
+        else:
+            QMessageBox.information(None, APP_NAME, f"{APP_NAME} уже запущен — значок в строке меню (трее).")
         return 0
 
     from dictation.config import AppConfig
@@ -184,8 +200,30 @@ def main() -> int:
         platform.bring_to_front()
         SettingsDialog(config_path, on_model=show_model, on_restart=restart_app).exec()
 
+    hud_menu = [("Настройки…", show_settings)]
+    if server:
+        hud_menu.append(("Подключить смартфон (QR-код)…", show_qr))
+    hud_menu += [("Модель распознавания…", show_model), None,
+                 ("Скрыть панель (вернуть — снова открыть MedDictate)", lambda: hud.hide()), None,
+                 (f"Выйти из {APP_NAME}", app.quit)]
     hud = HudWidget(bridge, controller, platform, cfg.hotkeys, show_preview=cfg.privacy.show_preview,
-                    on_show_qr=show_qr if server else None)
+                    on_show_qr=show_qr if server else None, menu_actions=hud_menu)
+
+    def show_hud() -> None:
+        hud.show()
+        hud.raise_()
+        tray.hud_act.setChecked(True)
+        platform.bring_to_front()
+
+    bridge.show_requested.connect(show_hud)
+    local_server = QLocalServer()
+    QLocalServer.removeServer(instance_name)         # остаток после аварийного завершения
+    if local_server.listen(instance_name):
+        def on_new_connection() -> None:
+            conn = local_server.nextPendingConnection()
+            if conn is not None:
+                conn.readyRead.connect(lambda c=conn: (c.readAll(), bridge.show_requested.emit()))
+        local_server.newConnection.connect(on_new_connection)
     on_permissions = None
     if platform.name == "macos":
         on_permissions = lambda: show_permission_dialog(platform, platform.check_permissions(request=False))  # noqa: E731
@@ -195,12 +233,14 @@ def main() -> int:
                            ("О программе", lambda: show_about(cfg, controller.recognizer))])
     if cfg.ui.show_hud:
         hud.show()
+    tray.hud_act.setChecked(hud.isVisible())
 
     def shutdown() -> None:
         controller.shutdown()
         if server is not None:
             server.stop()
         tray.tray.hide()
+        local_server.close()
         lock.unlock()
 
     app.aboutToQuit.connect(shutdown)
@@ -214,4 +254,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    code = main()
+    logging.shutdown()
+    # Жёсткое завершение: фоновые потоки (MLX, сервер смартфона, перехват клавиатуры) не должны
+    # удерживать процесс после «Выход» — иначе приложение «не закрывается».
+    os._exit(code or 0)

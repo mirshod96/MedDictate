@@ -19,6 +19,7 @@ KEYMAP = {
     "paste": "ctrl+v",
     "enter": "enter",
     "shift+enter": "shift+enter",
+    "backspace": "backspace",
 }
 _MODIFIERS = ("ctrl", "alt", "shift", "windows")
 

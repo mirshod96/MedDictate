@@ -225,6 +225,72 @@ class TestEndToEnd(unittest.TestCase):
             self.assertTrue(wait_for(lambda: self.ctrl.recording))
         self.assertTrue(wait_for(lambda: not self.ctrl.recording), "запись должна остановиться")
 
+    def test_live_preview_reaches_phone(self):
+        self.ctrl.PREVIEW_INTERVAL_S = 0.2
+        self.ctrl.recognizer.text = "Ммм печень не"
+        with self.client.websocket_connect(f"/ws?s={self.session}") as ws:
+            self._messages_until(ws, "config")
+            ws.send_text(json.dumps({"type": "rec", "state": "start", "mode": "toggle"}))
+            self.assertTrue(wait_for(lambda: self.ctrl.recording))
+            pcm = tone(1.5)                                      # говорим без паузы — фраза не закончена
+            for i in range(0, len(pcm), 1600):
+                ws.send_bytes(pcm[i:i + 1600].astype("<i2").tobytes())
+            msg = self._messages_until(ws, "partial", limit=60)
+            while not msg["text"]:
+                msg = self._messages_until(ws, "partial", limit=60)
+            self.assertEqual(msg["text"], "печень не")              # слово-паразит убрано и в предпросмотре
+            self.assertEqual(self.platform.out, [], "предпросмотр не должен вставлять текст")
+            ws.send_text(json.dumps({"type": "rec", "state": "stop"}))
+
+    def test_live_insert_types_while_speaking_and_fixes_at_end(self):
+        """Живой ввод: слова появляются в поле во время речи, в конце — точная правка Backspace."""
+        field = []                                            # имитация текстового поля
+
+        def paste(text, cfg):
+            field.extend(text)
+
+        def key(name):
+            if name == "backspace" and field:
+                field.pop()
+            elif name != "backspace":
+                field.extend(f"<{name}>")
+
+        self.platform.paste_text, self.platform.send_key = paste, key
+        speech_s = 3.0
+        words = "печень не увеличена контуры ровные".split()
+
+        class Growing:
+            loaded, device_info = True, "fake"
+            def load(self): ...
+            def close(self): ...
+            def count_tokens(self, t): return len(t) // 3
+            def transcribe(self, audio, prompt=None, hotwords=None):
+                dur = len(audio) / SR
+                if dur >= speech_s + 0.3:                     # окончательный вариант фразы (с паузой в конце)
+                    return "печень не увеличена запятая контуры ровные точка"
+                return " ".join(words[:max(1, int(dur / 0.55))])
+
+        self.ctrl.recognizer = Growing()
+        self.ctrl.PREVIEW_INTERVAL_S = 0.15
+        typed_before_end = ""
+        with self.client.websocket_connect(f"/ws?s={self.session}") as ws:
+            self._messages_until(ws, "config")
+            ws.send_text(json.dumps({"type": "rec", "state": "start", "mode": "toggle"}))
+            self.assertTrue(wait_for(lambda: self.ctrl.recording))
+            pcm = tone(speech_s)
+            for i in range(0, len(pcm), 1600):                # 100 мс звука — как телефон, в реальном темпе
+                ws.send_bytes(pcm[i:i + 1600].astype("<i2").tobytes())
+                time.sleep(0.1)
+            typed_before_end = "".join(field)                 # что уже напечатано, пока фраза не закончена
+            silence = np.zeros(int(SR * 0.9), np.int16)
+            for i in range(0, len(silence), 1600):
+                ws.send_bytes(silence[i:i + 1600].astype("<i2").tobytes())
+            self.assertTrue(wait_for(lambda: "".join(field).endswith("."), timeout=8), "".join(field))
+            ws.send_text(json.dumps({"type": "rec", "state": "stop"}))
+        self.assertTrue(typed_before_end.startswith("Печень"),
+                        f"во время речи в поле ничего не появилось: {typed_before_end!r}")
+        self.assertEqual("".join(field), "Печень не увеличена, контуры ровные.")
+
     def test_desktop_hotkey_tells_phone(self):
         with self.client.websocket_connect(f"/ws?s={self.session}") as ws:
             self._messages_until(ws, "config")

@@ -1,5 +1,6 @@
 {
   "_описание": "Конфигурация MedDictate. Ключи, начинающиеся с «_», — комментарии.",
+  "config_version": 2,
   "language": "ru",
 
   "stt": {
@@ -32,9 +33,9 @@
     "vad_aggressiveness": 2,
     "energy_threshold": 0.012,
     "preroll_ms": 300,
-    "silence_ms_to_end": 700,
+    "silence_ms_to_end": 550,
     "min_speech_ms": 250,
-    "max_segment_s": 25.0,
+    "max_segment_s": 12.0,
     "ptt_tail_ms": 150,
     "keep_stream_open": true
   },
@@ -63,7 +64,10 @@
     "auto_capitalize": true,
     "literal_prefix": "буквально",
     "macro_prefixes": ["вставить", "вставь"],
-    "macro_fuzzy_threshold": 0.86
+    "macro_fuzzy_threshold": 0.86,
+    "remove_fillers": true,
+    "_extra_fillers": "свои слова-паразиты, которые надо убирать, например [\"типа\", \"короче\"]",
+    "extra_fillers": []
   },
 
   "llm_corrector": {
@@ -92,6 +96,9 @@
 
   "ui": {
     "show_hud": true,
+    "live_preview": true,
+    "_live_insert": "печатать текст в поле прямо во время речи (окончательный вариант исправляется автоматически)",
+    "live_insert": true,
     "hide_dock_icon": true
   },
 

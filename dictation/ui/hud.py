@@ -56,7 +56,8 @@ class LevelMeter(QWidget):
 
 
 class HudWidget(QWidget):
-    def __init__(self, bridge, controller, platform, hotkeys_cfg, *, show_preview=True, on_show_qr=None):
+    def __init__(self, bridge, controller, platform, hotkeys_cfg, *, show_preview=True, on_show_qr=None,
+                 menu_actions=()):
         flags = (Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                  | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
         super().__init__(None, flags)
@@ -92,11 +93,30 @@ class HudWidget(QWidget):
         self.held_btn = self._button("⤓", "Вставить задержанный текст в текущее окно", controller.insert_held)
         self.held_btn.hide()
 
+        # меню «⋯»: настройки, смартфон, скрыть панель, ВЫХОД (значок в строке меню может скрываться
+        # за «чёлкой» MacBook — выйти должно быть можно прямо с панели)
+        self.menu = QMenu(self)
+        for item in menu_actions:
+            if item is None:
+                self.menu.addSeparator()
+                continue
+            title, fn = item
+            act = self.menu.addAction(title)
+            act.triggered.connect(lambda _c=False, f=fn: f())
+        self.more_btn = QToolButton()
+        self.more_btn.setText("⋯")
+        self.more_btn.setToolTip("Меню: настройки, смартфон, выход")
+        self.more_btn.setFixedSize(30, 26)
+        self.more_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.more_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.more_btn.setMenu(self.menu)
+        self.more_btn.setVisible(bool(menu_actions))
+
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(6)
         for w in (self.dot, self.status_lbl, self.meter, self.profile_btn, self.mic_btn,
-                  self.source_btn, self.qr_btn, self.pause_btn, self.held_btn):
+                  self.source_btn, self.qr_btn, self.pause_btn, self.held_btn, self.more_btn):
             top.addWidget(w)
 
         self.preview_lbl = QLabel("")
@@ -122,6 +142,7 @@ class HudWidget(QWidget):
         bridge.level_changed.connect(self.meter.set_level)
         bridge.source_changed.connect(self._on_source)
         bridge.phone_changed.connect(self._on_phone)
+        bridge.partial_changed.connect(self._on_partial)
 
         self._on_status("loading", "")
         self.adjustSize()
@@ -161,9 +182,26 @@ class HudWidget(QWidget):
             self.meter.set_level(0.0)
 
     def _on_preview(self, text: str) -> None:
+        self.preview_lbl.setStyleSheet("")
         flat = " ".join(text.split())
         self.preview_lbl.setText(self.preview_lbl.fontMetrics().elidedText(
             flat, Qt.TextElideMode.ElideLeft, self.preview_lbl.width()))
+
+    def _on_partial(self, text: str) -> None:
+        """Живой предпросмотр: серым курсивом, пока фраза не закончена."""
+        if not self.preview_lbl.isVisible() and not text:
+            return
+        if text:
+            self.preview_lbl.setVisible(True)
+            self.preview_lbl.setStyleSheet("color:#9aa0a6; font-style: italic;")
+            self.preview_lbl.setText(self.preview_lbl.fontMetrics().elidedText(
+                "🎙 " + " ".join(text.split()), Qt.TextElideMode.ElideLeft, self.preview_lbl.width()))
+        else:
+            self.preview_lbl.setStyleSheet("")
+
+    def contextMenuEvent(self, e) -> None:
+        if self.menu.actions():
+            self.menu.exec(e.globalPos())
 
     def _on_profiles(self, names: list, active: str) -> None:
         self.profile_menu.clear()

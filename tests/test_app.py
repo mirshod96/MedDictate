@@ -52,6 +52,25 @@ class TestUserFilesAndModels(unittest.TestCase):
         self.assertTrue(Path(replace(cfg2.stt).model if cfg2.stt.resolved_backend() != "mlx" else cfg2.stt.mlx_model))
 
 
+class TestConfigMigration(unittest.TestCase):
+    def test_v1_config_gets_new_defaults_but_keeps_user_values(self):
+        from dictation.config import AppConfig, migrate_config_file
+        raw = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+        raw.pop("config_version")
+        raw["audio"]["silence_ms_to_end"] = 700          # старое значение по умолчанию → обновится
+        raw["audio"]["max_segment_s"] = 30               # пользователь менял сам → останется
+        raw["text"].pop("remove_fillers")
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "config.json"
+            p.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            self.assertTrue(migrate_config_file(p))
+            cfg = AppConfig.load(p)
+            self.assertEqual(cfg.audio.silence_ms_to_end, 550)
+            self.assertEqual(cfg.audio.max_segment_s, 30)
+            self.assertTrue(cfg.text.remove_fillers)
+            self.assertFalse(migrate_config_file(p), "повторная миграция не нужна")
+
+
 class TestHotkeyCapture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

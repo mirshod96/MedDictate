@@ -16,6 +16,8 @@ class UiBridge(QObject):
     recording_changed = pyqtSignal(bool, str)
     phone_changed = pyqtSignal(bool, str)
     pairing_changed = pyqtSignal()
+    partial_changed = pyqtSignal(str)
+    show_requested = pyqtSignal()               # повторный запуск приложения → показать панель
 
     # --- приёмник событий контроллера ----------------------------------------------------
     def status(self, status: str, detail: str = "") -> None:
@@ -32,6 +34,9 @@ class UiBridge(QObject):
 
     def held(self, has_text: bool) -> None:
         self.held_changed.emit(has_text)
+
+    def partial(self, text: str) -> None:
+        self.partial_changed.emit(text or "")
 
     def level(self, value: float) -> None:
         self.level_changed.emit(float(value))

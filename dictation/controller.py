@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import copy
 import logging
 import queue
 import threading
@@ -19,9 +20,10 @@ from enum import Enum
 from typing import Optional
 
 from .audio_capture import AudioCapture
-from .commands import QUICK_COMMANDS, Action, ActionType, CommandParser, load_macros
+from .commands import QUICK_COMMANDS, Action, ActionType, CommandParser, load_macros, remove_fillers
 from .config import AppConfig
 from .formatter import Formatter, Op
+from .live_insert import LiveSession, reconcile
 from .llm_corrector import LocalLLMCorrector
 from .platforms.base import PlatformAPI
 from .postprocessor import PostProcessor
@@ -55,6 +57,9 @@ class DictationController:
         self._queue: queue.Queue = queue.Queue()
         self._stop_event = threading.Event()
         self._worker = threading.Thread(target=self._stt_loop, name="stt-worker", daemon=True)
+        self._preview_thread = threading.Thread(target=self._preview_loop, name="live-preview", daemon=True)
+        self._stt_lock = threading.Lock()       # один вызов движка за раз; предпросмотр уступает финалу
+        self._live = LiveSession()              # живой ввод текущей фразы
 
         self._loading = True
         self._error: Optional[str] = None
@@ -95,10 +100,14 @@ class DictationController:
         threading.Thread(target=self._load, name="model-loader", daemon=True).start()
 
     def _load(self) -> None:
+        t0 = time.perf_counter()
         try:
             self.recognizer.load()
+            log.info("Модель загружена за %.1f с (%s)", time.perf_counter() - t0,
+                     getattr(self.recognizer, "device_info", ""))
             self.load_profile(self._profile)
             self._worker.start()
+            self._preview_thread.start()
         except Exception as exc:
             log.exception("Ошибка загрузки модели")
             self._error = str(exc)
@@ -143,7 +152,8 @@ class DictationController:
                 self._emit("error", str(exc))
         parser = CommandParser(macros, strip_punctuation=tcfg.strip_auto_punctuation,
                                literal_prefix=tcfg.literal_prefix, macro_prefixes=tcfg.macro_prefixes,
-                               fuzzy_threshold=tcfg.macro_fuzzy_threshold)
+                               fuzzy_threshold=tcfg.macro_fuzzy_threshold,
+                               remove_fillers=tcfg.remove_fillers, extra_fillers=tcfg.extra_fillers)
         counter = self.recognizer.count_tokens if self.recognizer.loaded else None
         prompt = build_initial_prompt(prof.prompt_header, vocab.prompt_terms, self.cfg.stt.max_prompt_tokens, counter)
         with self._lock:
@@ -197,6 +207,10 @@ class DictationController:
             if self._blocked() or self._mode is not None:
                 return False
             self._mode = mode
+        with self._live.lock:
+            stale = self._live.committed and not self._live.closed
+        if stale:
+            self._live_keep()
         try:
             self.audio.start_capture()
         except Exception as exc:
@@ -215,6 +229,7 @@ class DictationController:
             if self._mode is None or (only_mode and self._mode != only_mode):
                 return
             self._mode = None
+        self._emit("partial", "")
         self.audio.stop_capture()
         self._emit("recording", False, self._source)
         self._set_status()
@@ -302,7 +317,55 @@ class DictationController:
         self._emit("level", value)
 
     def _on_segment(self, audio) -> None:
-        self._enqueue(("audio", audio, self.platform.get_focus_target()))
+        self._emit("partial", "")                     # фраза закончена — предпросмотр сменится итогом
+        with self._live.lock:
+            self._live.closed = True                  # больше не печатаем — ждём окончательный текст
+            target = self._live.target if self._live.committed else self.platform.get_focus_target()
+        self._enqueue(("audio", audio, target))
+
+    PREVIEW_INTERVAL_S = 0.9
+    PREVIEW_MIN_AUDIO_S = 0.7
+    PREVIEW_MAX_AUDIO_S = 12.0
+
+    def _preview_loop(self) -> None:
+        """Пока врач говорит, раз в ~1 с распознаёт начатую фразу и показывает текст (без вставки).
+        Работает только когда движок свободен — итоговое распознавание всегда в приоритете."""
+        sr = self.cfg.audio.sample_rate
+        last_len = 0
+        while not self._stop_event.wait(self.PREVIEW_INTERVAL_S):
+            if not self.cfg.ui.live_preview or self._mode is None or self._pending:
+                last_len = 0
+                continue
+            audio = self.audio.current_phrase()
+            if audio is None or len(audio) < self.PREVIEW_MIN_AUDIO_S * sr or len(audio) == last_len:
+                continue
+            if not self._stt_lock.acquire(blocking=False):
+                continue
+            try:
+                with self._lock:
+                    prompt = self._prompt
+                text = self.recognizer.transcribe(audio[-int(self.PREVIEW_MAX_AUDIO_S * sr):], prompt)
+            except Exception:
+                log.debug("Ошибка предпросмотра", exc_info=True)
+                continue
+            finally:
+                self._stt_lock.release()
+            if len(audio) < last_len:                 # началась новая фраза
+                with self._live.lock:
+                    stale = self._live.committed and not self._live.closed
+                if stale:
+                    self._live_keep()
+                else:
+                    with self._live.lock:
+                        if not self._live.committed:
+                            self._live.reset()
+            last_len = len(audio)
+            if self._mode is not None and not self._pending:
+                shown = remove_fillers(text, self.cfg.text.extra_fillers) if self.cfg.text.remove_fillers else text
+                if shown:
+                    self._emit("partial", shown)
+                if self.cfg.ui.live_insert and text:
+                    self._live_commit(text)
 
     def _enqueue_actions(self, actions: list) -> None:
         if self._loading or self._error:
@@ -337,27 +400,99 @@ class DictationController:
                     self._pending -= 1
                 self._set_status()
 
+    def _render_live(self, text: str) -> str:
+        """Как будет выглядеть гипотеза в поле: те же команды и форматирование, но без изменения
+        состояния форматтера. Учитываются только текст, знаки и переносы до первой клавиши/макроса."""
+        with self._lock:
+            parser, formatter = self._parser, self._formatter
+        lead = []
+        for a in parser.parse(text):
+            if a.type not in (ActionType.TEXT, ActionType.PUNCT, ActionType.NEWLINE):
+                break
+            lead.append(a)
+        tmp = copy.copy(formatter)
+        tmp.corrector = None                          # LLM-корректор — только для окончательного текста
+        return "".join(o.value for o in tmp.render(lead) if o.kind == "text")
+
+    def _live_keep(self) -> None:
+        """Фраза оборвалась без окончательного текста: напечатанное оставляем как есть,
+        а форматтер «узнаёт», чем закончился текст в поле (пробелы, заглавные)."""
+        with self._live.lock:
+            committed = self._live.committed
+            self._live.reset()
+        if committed:
+            with self._lock:
+                self._formatter.last_char = committed[-1]
+                self._formatter.capitalize_next = committed.rstrip(" ").endswith((".", "!", "?", "\n"))
+
+    def _live_commit(self, hypothesis: str) -> None:
+        try:
+            rendered = self._render_live(hypothesis)
+        except Exception:
+            log.debug("Живой ввод: ошибка форматирования", exc_info=True)
+            return
+        with self._live.lock:
+            if self._pending or self._mode is None:
+                return
+            delta = self._live.next_delta(rendered)
+            if not delta:
+                return
+            current = self.platform.get_focus_target()
+            if self._live.target is None:
+                self._live.target = current
+            elif not self.platform.same_target(self._live.target, current):
+                self._live.disabled = True            # окно сменилось — дальше не печатаем
+                return
+            self.platform.ensure_focus(self._live.target)
+            self.inserter.execute([Op("text", delta)])
+            self._live.committed += delta
+
     def _process_audio(self, audio, target) -> None:
         with self._lock:
             prompt, hotwords = self._prompt, self._hotwords
         t0 = time.perf_counter()
-        text = self.recognizer.transcribe(audio, prompt, hotwords)
+        with self._stt_lock:
+            text = self.recognizer.transcribe(audio, prompt, hotwords)
         elapsed = time.perf_counter() - t0
         dur = len(audio) / self.cfg.audio.sample_rate
         if self.cfg.privacy.log_transcripts:
             log.info("STT %.2f с (аудио %.1f с, %s): %s", elapsed, dur, self._source, text)
         else:
             log.info("STT %.2f с (аудио %.1f с, %s) → %d симв.", elapsed, dur, self._source, len(text))
-        if text:
-            with self._lock:
-                actions = self._parser.parse(text)
-            self._apply(actions, target)
+        with self._lock:
+            actions = self._parser.parse(text) if text else []
+        self._apply(actions, target, live=True)
 
-    def _apply(self, actions: list, target) -> None:
+    def _apply(self, actions: list, target, live: bool = False) -> None:
         with self._lock:
             ops = self._formatter.render(actions)
         controls = [o for o in ops if o.kind == "control"]
         ops = [o for o in ops if o.kind != "control"]
+        if live:
+            with self._live.lock:
+                committed = self._live.committed
+                self._live.reset()
+            if committed and not actions:
+                # окончательное распознавание пустое — напечатанное врач уже видел, не стираем
+                with self._lock:
+                    self._formatter.last_char = committed[-1]
+                    self._formatter.capitalize_next = committed.rstrip(" ").endswith((".", "!", "?", "\n"))
+                return
+            if committed:
+                current = self.platform.get_focus_target()
+                if self.platform.same_target(target, current):
+                    ops = reconcile(committed, ops)   # стереть расхождение и допечатать хвост
+                    if ops:
+                        self.platform.ensure_focus(target)
+                        self.inserter.execute(ops)
+                    if self.cfg.privacy.show_preview:
+                        tail = "".join(o.value for o in ops if o.kind == "text")
+                        self._emit("preview", (committed + tail).strip())
+                    for c in controls:
+                        if c.value == "stop":
+                            self._stop()
+                    return
+                # окно сменилось: уже напечатанное не трогаем, остаток — в «задержанный» текст
         if ops:
             current = self.platform.get_focus_target()
             if self.cfg.insertion.guard_window_change and not self.platform.same_target(target, current):

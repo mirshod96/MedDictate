@@ -69,9 +69,9 @@ class AudioConfig:
     vad_aggressiveness: int = 2        # 0..3
     energy_threshold: float = 0.012    # для backend=energy или если webrtcvad не установлен
     preroll_ms: int = 300              # сколько звука до начала речи сохранять
-    silence_ms_to_end: int = 700       # пауза, завершающая фразу
+    silence_ms_to_end: int = 550       # пауза, завершающая фразу (меньше — быстрее появляется текст)
     min_speech_ms: int = 250           # короче — считаем шумом
-    max_segment_s: float = 25.0        # принудительная нарезка длинной речи
+    max_segment_s: float = 12.0        # принудительная нарезка длинной речи без пауз
     ptt_tail_ms: int = 150             # дозапись после отпускания Push-to-Talk
     keep_stream_open: bool = True      # True — без задержки старта; кадры вне записи сразу отбрасываются
 
@@ -122,6 +122,8 @@ class TextConfig:
     literal_prefix: str = "буквально"     # «буквально точка» → слово «точка», а не знак
     macro_prefixes: list = field(default_factory=lambda: ["вставить", "вставь"])
     macro_fuzzy_threshold: float = 0.86
+    remove_fillers: bool = True        # убирать «угу», «ага», «эээ», «ммм» и т.п.
+    extra_fillers: list = field(default_factory=list)   # свои слова-паразиты: ["типа", "короче"]
 
 
 @dataclass
@@ -157,6 +159,8 @@ class MobileConfig:
 @dataclass
 class UIConfig:
     show_hud: bool = True
+    live_preview: bool = True          # показывать текст, пока врач ещё говорит
+    live_insert: bool = True           # и сразу печатать устоявшиеся слова в поле (живой ввод)
     hide_dock_icon: bool = True        # macOS: приложение только в строке меню
 
 
@@ -165,6 +169,32 @@ class ProfileConfig:
     vocabularies: list = field(default_factory=list)
     macros: list = field(default_factory=list)
     prompt_header: str = ""
+
+
+CONFIG_VERSION = 2
+
+
+def migrate_config_file(path) -> bool:
+    """Обновляет config.json пользователя после обновления программы.
+    Меняются только значения, которые пользователь не трогал (равны старым значениям по умолчанию)."""
+    from pathlib import Path as _P
+    path = _P(path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    version = int(raw.get("config_version", 1))
+    if version >= CONFIG_VERSION:
+        return False
+    audio = raw.setdefault("audio", {})
+    if audio.get("silence_ms_to_end", 700) == 700:
+        audio["silence_ms_to_end"] = 550
+    if float(audio.get("max_segment_s", 25.0)) == 25.0:
+        audio["max_segment_s"] = 12.0
+    raw.setdefault("text", {}).setdefault("remove_fillers", True)
+    raw.setdefault("ui", {}).setdefault("live_preview", True)
+    raw["ui"].setdefault("live_insert", True)
+    raw["config_version"] = CONFIG_VERSION
+    path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+    log.info("config.json обновлён до версии %d", CONFIG_VERSION)
+    return True
 
 
 def _build(cls, data: Optional[dict], section: str):

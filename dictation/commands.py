@@ -104,9 +104,29 @@ QUICK_COMMANDS: dict = {
 }
 
 _EDGE_PUNCT = ".,!?;:…«»\"'()[]—–-"
-_SENTENCE_START = re.compile(r"(^|[.!?…]\s+)([A-ZА-ЯЁ])(?=[a-zа-яё])")
+_SENTENCE_START = re.compile(r"(^|[.!?…]\s+)([A-ZА-ЯЁ])(?=[a-zа-яё]|\s|$)")   # «А также» → «а также»
 _AUTO_PUNCT = re.compile(r"(?<!\d)[.,]|[.,](?!\d)|[!?;:…]")   # «12,5» и «3.5» сохраняются
 _LONE_DASH = re.compile(r"(?:^|\s)[—–-](?=\s|$)")
+
+
+# Слова-паразиты и звуки-паузы, которые Whisper записывает дословно.
+# Осторожно с настоящими словами: союз «а», «мм» (миллиметры), «ум», «ну» — НЕ удаляются.
+FILLER_PATTERN = (
+    r"у+г+у+|а+г+а+|а{2,}|э+|э+м+|м{3,}|х+м+|у+м{2,}|ы{2,}|о{2,}|"
+    r"(?:[аэмыу]+-)+[аэмыу]+|uh+|um+|hm+|m{3,}"
+)
+_FILLER_RE = re.compile(rf"(?:{FILLER_PATTERN})", re.IGNORECASE)
+
+
+def is_filler(norm_token: str, extra: frozenset = frozenset()) -> bool:
+    return bool(norm_token) and (norm_token in extra or _FILLER_RE.fullmatch(norm_token) is not None)
+
+
+def remove_fillers(text: str, extra=()) -> str:
+    """Для предпросмотра: убирает слова-паразиты, сохраняя остальной текст как есть."""
+    extra = frozenset(normalize_token(w) for w in extra)
+    kept = [t for t in text.split() if not is_filler(normalize_token(t), extra)]
+    return " ".join(kept)
 
 
 def normalize_token(token: str) -> str:
@@ -163,8 +183,12 @@ class CommandParser:
         literal_prefix: str = "буквально",
         macro_prefixes: Iterable[str] = ("вставить", "вставь"),
         fuzzy_threshold: float = 0.86,
+        remove_fillers: bool = True,
+        extra_fillers: Iterable[str] = (),
     ):
         self._strip = strip_punctuation
+        self._fillers = remove_fillers
+        self._extra_fillers = frozenset(normalize_token(w) for w in extra_fillers if w)
         self._literal = normalize_token(literal_prefix) if literal_prefix else ""
         self._prefixes = {normalize_token(p) for p in macro_prefixes if p}
         self._fuzzy = fuzzy_threshold
@@ -243,6 +267,9 @@ class CommandParser:
             if self._literal and norms[i] == self._literal and i + 1 < n:
                 buf.append(tokens[i + 1])          # «буквально точка» → слово «точка»
                 i += 2
+                continue
+            if self._fillers and is_filler(norms[i], self._extra_fillers):
+                i += 1                             # «угу», «эээ», «ммм» — не вставляем
                 continue
             for length in range(min(self._max_len, n - i), 0, -1):
                 action = self._index.get(tuple(norms[i:i + length]))

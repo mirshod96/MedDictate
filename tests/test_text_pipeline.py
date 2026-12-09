@@ -75,6 +75,25 @@ class TestCommands(unittest.TestCase):
                          "Жалобы на боль в правом подреберье. Тошнота")
 
 
+class TestFillers(unittest.TestCase):
+    def test_fillers_removed(self):
+        p = Pipeline()
+        self.assertEqual(p.text("Угу."), "")
+        self.assertEqual(Pipeline().text("Ммм, печень не увеличена. Э-э, размер 12 миллиметров."),
+                         "Печень не увеличена размер 12 мм")
+        self.assertEqual(Pipeline().text("ааа эээ хм АД 120 на 80"), "АД 120/80")
+
+    def test_real_words_kept(self):
+        self.assertEqual(Pipeline().text("печень а также почки без изменений"), "Печень а также почки без изменений")
+        self.assertEqual(Pipeline().text("ум ясный, ну в целом норма"), "Ум ясный ну в целом норма")
+        self.assertEqual(Pipeline().text("размер 5 мм"), "Размер 5 мм")
+        self.assertEqual(Pipeline().text("буквально угу"), "Угу")
+
+    def test_single_letter_sentence_start(self):
+        p = Pipeline()
+        self.assertEqual(p.text("печень в норме", "А также почки"), "Печень в норме а также почки")
+
+
 class TestPostprocessing(unittest.TestCase):
     def test_blood_pressure_and_pulse(self):
         self.assertEqual(

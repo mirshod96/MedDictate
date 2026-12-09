@@ -87,6 +87,13 @@ class VadSegmenter:
             return self._emit()
         return None
 
+    def snapshot(self) -> Optional[np.ndarray]:
+        """Звук начатой, но ещё не законченной фразы (для предпросмотра). Безопасно из другого потока."""
+        if not self._triggered:
+            return None
+        frames = list(self._frames)
+        return np.concatenate(frames) if frames else None
+
     def flush(self) -> Optional[np.ndarray]:
         if not self._triggered:
             voiced = sum(1 for _, s in self._ring if s)
@@ -177,6 +184,9 @@ class AudioCapture:
     @property
     def active(self) -> bool:
         return self._active
+
+    def current_phrase(self) -> Optional[np.ndarray]:
+        return self.segmenter.snapshot() if self._active else None
 
     def feed(self, samples: np.ndarray) -> bool:
         """PCM int16 со смартфона. Принимается только во время записи с источником «mobile»."""
