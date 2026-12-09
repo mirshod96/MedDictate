@@ -1,4 +1,4 @@
-# Сборка дистрибутивов MedDictate: DMG для macOS (Apple Silicon) и установщик для Windows.
+# Сборка дистрибутивов MedDictate: DMG для macOS (Apple Silicon, macOS 14+) и установщик для Windows.
 # Запуск: при пуше тега v* или вручную (Actions → Build → Run workflow).
 # Готовые файлы — в артефактах запуска; для тега — ещё и в GitHub Release.
 name: Build
@@ -22,7 +22,7 @@ jobs:
 
   macos:
     needs: tests
-    runs-on: macos-14            # Apple Silicon (M1)
+    runs-on: macos-15            # Apple Silicon; образ macos-14 выведен из эксплуатации 02.11.2026
     timeout-minutes: 90
     env:
       HAS_CERT: ${{ secrets.MACOS_CERT_P12 != '' }}
