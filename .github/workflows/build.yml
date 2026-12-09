@@ -11,6 +11,7 @@ on:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -22,6 +23,7 @@ jobs:
   macos:
     needs: tests
     runs-on: macos-14            # Apple Silicon (M1)
+    timeout-minutes: 90
     env:
       HAS_CERT: ${{ secrets.MACOS_CERT_P12 != '' }}
     steps:
@@ -55,7 +57,9 @@ jobs:
   windows:
     needs: tests
     runs-on: windows-latest
+    timeout-minutes: 90
     strategy:
+      fail-fast: false           # ошибка одной сборки Windows не отменяет другую
       matrix:
         cuda: [false, true]
     steps:
