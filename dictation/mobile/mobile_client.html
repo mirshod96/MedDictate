@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#111316">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="referrer" content="no-referrer">
+<title>MedDictate — пульт</title>
+<style>
+  :root {
+    --bg: #111316; --panel: #1b1e23; --panel2: #262a31; --text: #e8eaed; --muted: #9aa0a6;
+    --green: #43a047; --red: #e53935; --orange: #fb8c00; --blue: #1e88e5; --grey: #9e9e9e; --violet: #8e24aa;
+    --accent: #4f8cff;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 16px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  body { padding: env(safe-area-inset-top) 14px calc(env(safe-area-inset-bottom) + 14px);
+    -webkit-user-select: none; user-select: none; overscroll-behavior: none; }
+  header { display: flex; align-items: center; gap: 10px; padding: 12px 2px 10px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--grey); flex: none; }
+  #statusText { font-weight: 600; }
+  #profile { margin-left: auto; color: var(--muted); font-size: 14px; max-width: 45%;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .badge { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: var(--panel2); color: var(--muted); }
+  .badge.online { color: #a5d6a7; } .badge.offline { color: #ef9a9a; }
+  section { background: var(--panel); border-radius: 16px; padding: 16px; margin-bottom: 12px; }
+  h2 { font-size: 15px; font-weight: 600; color: var(--muted); margin: 0 0 10px; }
+  .seg { display: flex; background: var(--panel2); border-radius: 12px; padding: 3px; margin-bottom: 30px; }
+  .seg button { flex: 1; border: 0; border-radius: 9px; padding: 10px; background: transparent;
+    color: var(--muted); font-size: 15px; font-weight: 600; }
+  .seg button.active { background: #3a3f48; color: var(--text); }
+  #recArea { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+  #recArea.disabled #recBtn { opacity: .5; }
+  #recBtn { width: 176px; height: 176px; border-radius: 50%; border: 0; background: #2c3139; color: var(--text);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+    font-size: 15px; font-weight: 600; touch-action: none; -webkit-touch-callout: none;
+    box-shadow: 0 0 0 6px #1f2329, 0 10px 30px rgba(0,0,0,.4); transition: transform .08s, background .15s; }
+  #recBtn svg { width: 64px; height: 64px; }
+  #recBtn.recording { background: var(--red); transform: scale(1.04);
+    animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { box-shadow: 0 0 0 6px rgba(229,57,53,.35), 0 10px 30px rgba(0,0,0,.4); }
+                     50% { box-shadow: 0 0 0 18px rgba(229,57,53,.10), 0 10px 30px rgba(0,0,0,.4); } }
+  .vu { width: 100%; height: 10px; border-radius: 5px; background: var(--panel2); overflow: hidden; }
+  #vuBar { height: 100%; width: 0; border-radius: 5px; transition: width .07s linear;
+    background: linear-gradient(90deg, #43a047 0%, #43a047 60%, #fb8c00 80%, #e53935 100%); }
+  #hint { color: var(--muted); font-size: 13px; text-align: center; min-height: 18px; }
+  #lastText { min-height: 60px; font-size: 15px; color: #d7dade; white-space: pre-wrap; word-break: break-word;
+    -webkit-user-select: text; user-select: text; }
+  #lastText .old { color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .grid button, .primary { border: 0; border-radius: 12px; background: var(--panel2); color: var(--text);
+    padding: 14px 6px; font-size: 15px; font-weight: 600; min-height: 52px; }
+  .grid button:active, .primary:active { background: #3a3f48; }
+  .grid.macros { grid-template-columns: repeat(2, 1fr); }
+  .grid.macros button { text-align: left; padding: 12px; font-weight: 500; }
+  .primary { width: 100%; background: var(--accent); color: #fff; }
+  #micGate p, #pairView p { color: var(--muted); font-size: 14px; margin: 10px 0 0; }
+  #pinInput { width: 100%; font-size: 30px; letter-spacing: 10px; text-align: center; padding: 12px;
+    border-radius: 12px; border: 1px solid #3a3f48; background: var(--panel2); color: var(--text); margin-bottom: 12px;
+    -webkit-user-select: text; user-select: text; }
+  #pairError { color: #ef9a9a; font-size: 14px; min-height: 18px; margin-top: 8px; }
+  #toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 20px); transform: translateX(-50%);
+    background: #2f343c; color: var(--text); padding: 10px 16px; border-radius: 12px; font-size: 14px;
+    max-width: 90%; opacity: 0; pointer-events: none; transition: opacity .2s; box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+  #toast.show { opacity: 1; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="dot" id="dot"></div>
+  <span id="statusText">Подключение…</span>
+  <span class="badge" id="conn">—</span>
+  <span id="profile"></span>
+</header>
+
+<!-- Сопряжение по PIN (если QR не сработал или сессия истекла) -->
+<section id="pairView" hidden>
+  <h2>Подключение к ПК</h2>
+  <form id="pairForm" autocomplete="off">
+    <input id="pinInput" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="••••••" aria-label="PIN-код">
+    <button class="primary" type="submit">Подключить</button>
+  </form>
+  <div id="pairError"></div>
+  <p>Отсканируйте QR-код в окне «Подключение смартфона» на ПК или введите 6-значный PIN оттуда же.</p>
+</section>
+
+<div id="mainView" hidden>
+  <section id="micGate">
+    <button class="primary" id="micBtn" type="button">🎙 Включить микрофон</button>
+    <p>Браузер запросит доступ к микрофону. Звук передаётся только на ваш ПК в локальной сети.</p>
+  </section>
+
+  <section>
+    <div class="seg" role="tablist">
+      <button type="button" data-mode="ptt">Удержание</button>
+      <button type="button" data-mode="toggle">Переключатель</button>
+    </div>
+    <div id="recArea" class="disabled">
+      <button id="recBtn" type="button" aria-label="Запись">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/>
+        </svg>
+        <span id="recLabel">Удерживайте</span>
+      </button>
+      <div class="vu"><div id="vuBar"></div></div>
+      <div id="hint"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Последний текст</h2>
+    <div id="lastText"></div>
+  </section>
+
+  <section>
+    <h2>Быстрые команды</h2>
+    <div class="grid" id="quick"></div>
+  </section>
+
+  <section id="macroSection" hidden>
+    <h2>Шаблоны</h2>
+    <div class="grid macros" id="macros"></div>
+  </section>
+</div>
+
+<div id="toast" role="status"></div>
+
+<script>
+'use strict';
+
+// ---------------------------------------------------------------------------------------
+// Ресемплер: Float32 с частотой устройства (обычно 48 кГц) → Int16 PCM 16 кГц моно.
+// Усреднение по окну шага — простой антиалиасинговый фильтр, для речи достаточно.
+// Класс используется в AudioWorklet (через toString) и в запасном ScriptProcessor.
+// ---------------------------------------------------------------------------------------
+class Downsampler {
+  constructor(inRate, outRate, chunk) {
+    this.step = inRate / outRate;
+    this.pos = 0; this.acc = 0; this.n = 0; this.last = 0;
+    this.chunk = chunk; this.buf = new Int16Array(chunk); this.len = 0; this.sq = 0;
+  }
+  push(input) {
+    const out = [];
+    for (let i = 0; i < input.length; i++) {
+      const x = input[i];
+      this.acc += x; this.n++; this.pos += 1; this.last = x;
+      while (this.pos >= this.step) {           // при step < 1 (редкий случай) — повтор отсчёта
+        this.pos -= this.step;
+        let v = this.n ? this.acc / this.n : this.last;
+        this.acc = 0; this.n = 0;
+        if (v > 1) v = 1; else if (v < -1) v = -1;
+        this.sq += v * v;
+        this.buf[this.len++] = v < 0 ? v * 0x8000 : v * 0x7fff;
+        if (this.len === this.chunk) {
+          out.push({ pcm: this.buf.buffer, level: Math.sqrt(this.sq / this.chunk) });
+          this.buf = new Int16Array(this.chunk); this.len = 0; this.sq = 0;
+        }
+      }
+    }
+    return out;
+  }
+}
+
+const WORKLET_SRC = Downsampler.toString() + `
+class PcmProcessor extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    const o = options.processorOptions;
+    this.ds = new Downsampler(sampleRate, o.targetRate, o.chunk);
+  }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (ch) for (const c of this.ds.push(ch)) this.port.postMessage(c, [c.pcm]);
+    return true;
+  }
+}
+registerProcessor('pcm16k', PcmProcessor);`;
+
+const TARGET_RATE = 16000;
+const CHUNK = 1600;                    // 100 мс на сообщение
+const STOP_TAIL_MS = 250;              // досылаем «хвост», чтобы не обрезать последнее слово
+const STATUS = {
+  loading: ['#1e88e5', 'Загрузка модели'], ready: ['#43a047', 'Готов'], recording: ['#e53935', 'Запись'],
+  recognizing: ['#fb8c00', 'Распознавание'], paused: ['#9e9e9e', 'Пауза'], error: ['#8e24aa', 'Ошибка'],
+};
+
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* приватный режим */ } },
+  del(k) { try { localStorage.removeItem(k); } catch (e) { /* приватный режим */ } },
+};
+const S = {
+  session: null, ws: null, retry: 0, pingTimer: null,
+  mode: store.get('md_mode') === 'toggle' ? 'toggle' : 'ptt',
+  recording: false, stopTimer: null,
+  ctx: null, stream: null, node: null, sink: null, micReady: false, wakeLock: null,
+  vu: 0, lines: [],
+};
+
+// --- утилиты интерфейса -----------------------------------------------------------------
+let toastTimer = null;
+function toast(text, ms = 3000) {
+  const t = $('toast'); t.textContent = text; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+}
+function vibrate(p) { try { if (navigator.vibrate) navigator.vibrate(p); } catch (e) { /* iOS не поддерживает */ } }
+function setConn(state) {
+  const c = $('conn');
+  c.textContent = { online: 'на связи', offline: 'нет связи', connecting: 'подключение', replaced: 'отключён' }[state] || state;
+  c.className = 'badge ' + (state === 'online' ? 'online' : state === 'connecting' ? '' : 'offline');
+}
+function setStatus(status, detail) {
+  const [color, label] = STATUS[status] || ['#9e9e9e', status];
+  $('dot').style.background = color;
+  $('statusText').textContent = label + (detail ? ' · ' + detail : '');
+}
+function setMode(mode) {
+  S.mode = mode; store.set('md_mode', mode);
+  document.querySelectorAll('.seg button').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  renderRec();
+}
+function renderRec() {
+  $('recBtn').classList.toggle('recording', S.recording);
+  $('recLabel').textContent = S.recording
+    ? (S.mode === 'ptt' ? 'Говорите…' : 'Нажмите, чтобы остановить')
+    : (S.mode === 'ptt' ? 'Удерживайте' : 'Нажмите для записи');
+}
+function showText(text) {
+  S.lines.push(text); if (S.lines.length > 3) S.lines.shift();
+  const box = $('lastText'); box.textContent = '';
+  S.lines.forEach((line, i) => {
+    const div = document.createElement('div');
+    if (i < S.lines.length - 1) div.className = 'old';
+    div.textContent = line; box.appendChild(div);
+  });
+}
+function renderButtons(container, items, onClick) {
+  container.textContent = '';
+  for (const it of items || []) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = it.title;
+    b.addEventListener('click', () => { vibrate(10); onClick(it); });
+    container.appendChild(b);
+  }
+}
+function updateVU(rms) {
+  const db = 20 * Math.log10(Math.max(rms, 1e-9));
+  const v = Math.min(1, Math.max(0, (db + 60) / 60));
+  S.vu = v > S.vu ? v : S.vu * 0.6 + v * 0.4;
+  $('vuBar').style.width = (S.recording || S.vu > 0.02 ? S.vu * 100 : 0).toFixed(1) + '%';
+}
+
+// --- WebSocket ---------------------------------------------------------------------------
+function wsOpen() { return S.ws && S.ws.readyState === WebSocket.OPEN; }
+function send(obj) { if (wsOpen()) S.ws.send(JSON.stringify(obj)); }
+
+function connect() {
+  if (!S.session) { showPair(); return; }
+  setConn('connecting');
+  const ws = new WebSocket(`wss://${location.host}/ws?s=${encodeURIComponent(S.session)}`);
+  ws.binaryType = 'arraybuffer';
+  S.ws = ws;
+  ws.onopen = () => {
+    S.retry = 0; setConn('online');
+    clearInterval(S.pingTimer); S.pingTimer = setInterval(() => send({ type: 'ping' }), 10000);
+  };
+  ws.onmessage = (e) => {
+    if (typeof e.data !== 'string') return;
+    try { handle(JSON.parse(e.data)); } catch (err) { console.warn(err); }
+  };
+  ws.onclose = (e) => {
+    if (S.ws !== ws) return;
+    clearInterval(S.pingTimer); S.ws = null;
+    if (S.recording) { S.recording = false; renderRec(); }
+    setConn('offline');
+    if (e.code === 4401) {
+      store.del('md_session'); S.session = null;
+      showPair('Сессия недействительна — отсканируйте QR-код или введите PIN.');
+      return;
+    }
+    if (e.code === 4001) { setConn('replaced'); toast('Подключился другой телефон'); return; }
+    const delay = Math.min(10000, 500 * 2 ** S.retry++);
+    setTimeout(() => { if (!S.ws && document.visibilityState === 'visible') connect(); }, delay);
+  };
+}
+
+function handle(msg) {
+  switch (msg.type) {
+    case 'config':
+      $('profile').textContent = msg.profile || '';
+      setStatus(msg.status, msg.detail);
+      renderButtons($('quick'), msg.commands, (c) => send({ type: 'cmd', id: c.id }));
+      renderButtons($('macros'), msg.macros, (m) => send({ type: 'macro', id: m.id }));
+      $('macroSection').hidden = !(msg.macros && msg.macros.length);
+      sourceHint(msg.source);
+      if (!msg.recording && S.recording && !S.stopTimer) { S.recording = false; renderRec(); }
+      break;
+    case 'status': setStatus(msg.status, msg.detail); break;
+    case 'text': showText(msg.text); break;
+    case 'source': sourceHint(msg.source); break;
+    case 'error': toast(msg.message, 5000); break;
+    case 'recording':                      // запись включили/выключили хоткеем на ПК
+      if (msg.on && !S.recording) {
+        if (!S.micReady) { toast('Нажмите «Включить микрофон» на телефоне'); return; }
+        clearTimeout(S.stopTimer); S.stopTimer = null;
+        S.recording = true; vibrate(30); renderRec();
+      } else if (!msg.on && S.recording && !S.stopTimer) {
+        S.recording = false; renderRec();
+      }
+      break;
+  }
+}
+function sourceHint(source) {
+  $('hint').textContent = source === 'mobile'
+    ? 'Источник на ПК: смартфон'
+    : 'Источник на ПК: микрофон ПК — при записи переключится на смартфон';
+}
+
+// --- микрофон ----------------------------------------------------------------------------
+async function enableMic() {
+  if (S.micReady) return true;
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    toast('Микрофон доступен только по HTTPS', 5000); return false;
+  }
+  try {
+    S.stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true },
+    });
+    const AC = window.AudioContext || window.webkitAudioContext;
+    S.ctx = new AC({ latencyHint: 'interactive' });
+    await S.ctx.resume();
+    const src = S.ctx.createMediaStreamSource(S.stream);
+    S.sink = S.ctx.createGain(); S.sink.gain.value = 0; S.sink.connect(S.ctx.destination);
+    try {
+      const url = URL.createObjectURL(new Blob([WORKLET_SRC], { type: 'application/javascript' }));
+      await S.ctx.audioWorklet.addModule(url);
+      URL.revokeObjectURL(url);
+      S.node = new AudioWorkletNode(S.ctx, 'pcm16k', { processorOptions: { targetRate: TARGET_RATE, chunk: CHUNK } });
+      S.node.port.onmessage = (e) => onChunk(e.data);
+    } catch (err) {
+      console.warn('AudioWorklet недоступен — используется ScriptProcessor', err);
+      const ds = new Downsampler(S.ctx.sampleRate, TARGET_RATE, CHUNK);
+      S.node = S.ctx.createScriptProcessor(4096, 1, 1);
+      S.node.onaudioprocess = (e) => { for (const c of ds.push(e.inputBuffer.getChannelData(0))) onChunk(c); };
+    }
+    src.connect(S.node); S.node.connect(S.sink);
+    S.micReady = true;
+    $('micGate').hidden = true; $('recArea').classList.remove('disabled');
+    S.stream.getAudioTracks()[0].addEventListener('ended', () => {
+      S.micReady = false; $('micGate').hidden = false; $('recArea').classList.add('disabled');
+      if (S.recording) stopRec();
+    });
+    requestWakeLock();
+    vibrate(20);
+    return true;
+  } catch (err) {
+    toast('Нет доступа к микрофону: ' + (err && err.name ? err.name : err), 5000);
+    return false;
+  }
+}
+
+function onChunk(c) {
+  updateVU(c.level);
+  // кадры идут на ПК только во время записи; при перегрузке сети старые не копим
+  if (S.recording && wsOpen() && S.ws.bufferedAmount < 256 * 1024) S.ws.send(c.pcm);
+}
+
+function startRec(mode) {
+  if (!S.micReady) { enableMic(); return; }
+  if (!wsOpen()) { toast('Нет связи с ПК'); return; }
+  if (S.stopTimer) { clearTimeout(S.stopTimer); S.stopTimer = null; S.recording = true; renderRec(); return; }
+  if (S.recording) return;
+  send({ type: 'rec', state: 'start', mode });   // сначала команда, затем аудио — порядок сохраняется
+  S.recording = true; vibrate(30); renderRec();
+}
+function stopRec() {
+  if (!S.recording || S.stopTimer) return;
+  $('recBtn').classList.remove('recording');
+  vibrate([15, 40, 15]);
+  S.stopTimer = setTimeout(() => {
+    S.stopTimer = null;
+    send({ type: 'rec', state: 'stop' });
+    S.recording = false; renderRec();
+  }, STOP_TAIL_MS);
+}
+
+async function requestWakeLock() {
+  try { if ('wakeLock' in navigator) S.wakeLock = await navigator.wakeLock.request('screen'); } catch (e) { /* нет поддержки */ }
+}
+
+// --- сопряжение --------------------------------------------------------------------------
+async function pair(body) {
+  const r = await fetch('/api/pair', {
+    method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(String(r.status));
+  const j = await r.json();
+  S.session = j.session; store.set('md_session', j.session);
+}
+function showPair(message) {
+  $('mainView').hidden = true; $('pairView').hidden = false;
+  $('pairError').textContent = message || '';
+  setStatus('paused', ''); $('statusText').textContent = 'Не подключено';
+}
+function showMain() { $('pairView').hidden = true; $('mainView').hidden = false; }
+
+// --- обработчики -------------------------------------------------------------------------
+function bind() {
+  const btn = $('recBtn');
+  btn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    if (btn.setPointerCapture) { try { btn.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ } }
+    if (!S.micReady) { enableMic(); return; }
+    if (S.mode === 'ptt') startRec('ptt');
+    else if (S.recording && !S.stopTimer) stopRec();
+    else startRec('toggle');
+  });
+  for (const t of ['pointerup', 'pointercancel']) {
+    btn.addEventListener(t, () => { if (S.mode === 'ptt') stopRec(); });
+  }
+  btn.addEventListener('contextmenu', (e) => e.preventDefault());
+  $('micBtn').addEventListener('click', enableMic);
+  document.querySelectorAll('.seg button').forEach(b => b.addEventListener('click', () => {
+    if (S.recording) stopRec();
+    setMode(b.dataset.mode);
+  }));
+  $('pairForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pin = $('pinInput').value.replace(/\D/g, '');
+    if (pin.length !== 6) { $('pairError').textContent = 'PIN состоит из 6 цифр'; return; }
+    try { await pair({ pin }); $('pinInput').value = ''; showMain(); connect(); }
+    catch (err) { $('pairError').textContent = 'Неверный или устаревший PIN'; vibrate([30, 60, 30]); }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      requestWakeLock();
+      if (S.ctx && S.ctx.state !== 'running') S.ctx.resume();
+      if (!S.ws && S.session) connect();
+    } else if (S.recording) {
+      stopRec();                             // свёрнутая вкладка теряет микрофон (особенно iOS)
+    }
+  });
+}
+
+async function init() {
+  bind(); setMode(S.mode);
+  const token = new URLSearchParams(location.hash.slice(1)).get('t');
+  if (location.hash) history.replaceState(null, '', location.pathname);   // токен не остаётся в истории
+  S.session = store.get('md_session');
+  if (token) {
+    try { await pair({ token }); }
+    catch (err) {
+      if (!S.session) { showPair('QR-код уже использован или устарел. Введите PIN с экрана ПК.'); return; }
+    }
+  }
+  if (S.session) { showMain(); connect(); } else { showPair(); }
+}
+
+init();
+</script>
+</body>
+</html>
