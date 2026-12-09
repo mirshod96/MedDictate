@@ -1,0 +1,116 @@
+{
+  "_описание": "Конфигурация MedDictate. Ключи, начинающиеся с «_», — комментарии.",
+  "language": "ru",
+
+  "stt": {
+    "_backend": "auto: Apple Silicon → mlx, иначе faster-whisper",
+    "backend": "auto",
+    "_mlx_model": "macOS: репозиторий mlx-community на Hugging Face или путь к локальной папке модели",
+    "mlx_model": "mlx-community/whisper-large-v3-turbo",
+    "_model": "faster-whisper (Windows): large-v3 — максимум точности (GPU), large-v3-turbo — быстрее, medium — слабые ПК",
+    "model": "large-v3",
+    "device": "auto",
+    "compute_type": "auto",
+    "model_dir": "models",
+    "offline_mode": false,
+    "beam_size": 5,
+    "cpu_threads": 0,
+    "use_hotwords": false,
+    "max_prompt_tokens": 200,
+    "no_speech_threshold": 0.6,
+    "log_prob_threshold": -1.0
+  },
+
+  "audio": {
+    "_source": "local — микрофон ПК, mobile — смартфон по Wi-Fi (переключается в HUD и меню)",
+    "source": "local",
+    "_input_device": "null — микрофон по умолчанию; номер или часть имени из `python main.py --list-devices`",
+    "input_device": null,
+    "sample_rate": 16000,
+    "frame_ms": 30,
+    "vad_backend": "webrtc",
+    "vad_aggressiveness": 2,
+    "energy_threshold": 0.012,
+    "preroll_ms": 300,
+    "silence_ms_to_end": 700,
+    "min_speech_ms": 250,
+    "max_segment_s": 25.0,
+    "ptt_tail_ms": 150,
+    "keep_stream_open": true
+  },
+
+  "hotkeys": {
+    "suppress": true,
+    "windows": {"push_to_talk": "f9", "toggle": "f10", "pause": "f11"},
+    "_macos": "модификаторы: cmd, alt (option), ctrl, shift; клавиши: space, a–z, 0–9, f1–f20, return…",
+    "macos": {"push_to_talk": "alt+space", "toggle": "alt+shift+space", "pause": "alt+shift+p"}
+  },
+
+  "insertion": {
+    "method": "clipboard",
+    "restore_clipboard": true,
+    "exclude_from_clipboard_history": true,
+    "paste_delay_ms": 40,
+    "restore_delay_ms": 350,
+    "typing_delay_ms": 5,
+    "_newline_key": "null — перенос вставляется текстом; \"enter\" или \"shift+enter\" — для веб-форм МИС",
+    "newline_key": null,
+    "guard_window_change": true
+  },
+
+  "text": {
+    "strip_auto_punctuation": true,
+    "auto_capitalize": true,
+    "literal_prefix": "буквально",
+    "macro_prefixes": ["вставить", "вставь"],
+    "macro_fuzzy_threshold": 0.86
+  },
+
+  "llm_corrector": {
+    "_": "Опционально. Требует локально запущенный Ollama. Разрешён только localhost.",
+    "enabled": false,
+    "endpoint": "http://127.0.0.1:11434/api/generate",
+    "model": "qwen2.5:7b-instruct",
+    "timeout_s": 10.0,
+    "max_length_change": 0.3
+  },
+
+  "mobile": {
+    "_": "Mobile Mic Bridge: смартфон как микрофон и пульт по https://<IP-ПК>:8443",
+    "enabled": true,
+    "port": 8443,
+    "bind": "0.0.0.0",
+    "host_ip": null,
+    "cert_dir": "certs",
+    "cert_file": null,
+    "key_file": null,
+    "allow_public_ips": false,
+    "max_pin_attempts": 5,
+    "session_ttl_hours": 12,
+    "auto_switch_source": true
+  },
+
+  "ui": {
+    "show_hud": true,
+    "hide_dock_icon": true
+  },
+
+  "privacy": {
+    "log_transcripts": false,
+    "show_preview": true
+  },
+
+  "profiles": {
+    "Терапия": {
+      "vocabularies": ["data/medical_vocabulary.json"],
+      "macros": ["data/macros.json"],
+      "prompt_header": "Осмотр терапевта. Жалобы, анамнез, объективный статус, диагноз, рекомендации."
+    },
+    "УЗИ": {
+      "vocabularies": ["data/medical_vocabulary.json"],
+      "macros": ["data/macros.json"],
+      "prompt_header": "Протокол ультразвукового исследования органов брюшной полости и почек."
+    }
+  },
+  "active_profile": "Терапия"
+}
