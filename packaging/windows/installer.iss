@@ -30,8 +30,11 @@ OutputDir=..\..\dist
 OutputBaseFilename={#AppName}-{#AppVersion}-Windows-x64{#Suffix}-Setup
 SetupIconFile=..\..\assets\icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
-Compression=lzma2/max
+; lzma2/max на ~1–2 ГБ (вариант с CUDA) сжимается больше часа — используем normal + многопоточность
+Compression=lzma2/normal
 SolidCompression=yes
+LZMAUseSeparateProcess=yes
+LZMANumBlockThreads=4
 WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
