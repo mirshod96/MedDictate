@@ -126,7 +126,7 @@ if IS_MAC:
             "CFBundleShortVersionString": VERSION,
             "CFBundleVersion": VERSION,
             "LSUIElement": True,                    # без значка в Dock — приложение строки меню
-            "LSMinimumSystemVersion": "13.5",       # требование MLX
+            "LSMinimumSystemVersion": "14.0",       # MLX собирается под macOS 14+ (см. build_macos.sh)
             "LSApplicationCategoryType": "public.app-category.medical",
             "NSHighResolutionCapable": True,
             "NSMicrophoneUsageDescription":

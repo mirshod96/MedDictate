@@ -26,6 +26,19 @@ source .venv-build/bin/activate
 pip install -q --upgrade pip wheel
 pip install -q -r requirements.txt pyinstaller
 
+# MLX выпускается отдельными колёсами под macOS 14 и 15; pip берёт колесо под систему сборочной
+# машины. Закрепляем колесо для самой старой поддерживаемой версии, чтобы .app работал на macOS 14+.
+MIN_MACOS="${MIN_MACOS:-14_0}"
+if [ "$ARCH" = "arm64" ] && python -c "import mlx" 2>/dev/null; then
+  MLX_VER="$(python -c 'import importlib.metadata as m; print(m.version("mlx"))')"
+  PYV="$(python -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')"
+  rm -rf build/mlx-wheel
+  pip download -q "mlx==$MLX_VER" --no-deps --only-binary=:all: \
+    --platform "macosx_${MIN_MACOS}_arm64" --python-version "$PYV" -d build/mlx-wheel
+  pip install -q --force-reinstall --no-deps build/mlx-wheel/*.whl
+  echo "MLX $MLX_VER: колесо $(ls build/mlx-wheel)"
+fi
+
 python packaging/make_icons.py
 pyinstaller --noconfirm --clean packaging/meddictate.spec
 
