@@ -1,4 +1,4 @@
-# Сборка MedDictate для Windows: PyInstaller → самопроверка → установщик Inno Setup.
+﻿# Сборка MedDictate для Windows: PyInstaller → самопроверка → установщик Inno Setup.
 #
 #   powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1            # CPU / GPU с внешней CUDA
 #   powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1 -WithCuda  # + встроенные cuBLAS/cuDNN
@@ -6,6 +6,10 @@
 # Необязательно: $env:WIN_SIGN_CERT (путь к .pfx) и $env:WIN_SIGN_PASSWORD — подпись signtool.
 param([switch]$WithCuda)
 $ErrorActionPreference = "Stop"
+# Python на Windows по умолчанию использует cp1252 — проект в UTF-8 (русский текст)
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Set-Location (Join-Path $PSScriptRoot "..")
 
 $py = if ($env:PYTHON) { $env:PYTHON } else { "python" }

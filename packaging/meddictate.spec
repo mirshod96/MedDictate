@@ -20,7 +20,7 @@ ROOT = Path(SPECPATH).resolve().parent
 IS_MAC = sys.platform == "darwin"
 IS_WIN = sys.platform == "win32"
 IS_ARM_MAC = IS_MAC and platform.machine() == "arm64"
-VERSION = re.search(r'__version__ = "([^"]+)"', (ROOT / "dictation" / "__init__.py").read_text()).group(1)
+VERSION = re.search(r'__version__ = "([^"]+)"', (ROOT / "dictation" / "__init__.py").read_text(encoding="utf-8")).group(1)
 
 datas = [
     (str(ROOT / "config.json"), "."),
@@ -99,7 +99,7 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    [],
+    [("X utf8_mode=1", None, "OPTION")],   # UTF-8 для всего ввода-вывода (на Windows по умолчанию cp1252)
     exclude_binaries=True,
     name="MedDictate",
     console=False,                  # оконное приложение без консоли

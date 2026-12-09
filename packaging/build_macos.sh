@@ -14,7 +14,7 @@ cd "$(dirname "$0")/.."
 ARCH="$(uname -m)"
 [ "$ARCH" = "arm64" ] || echo "⚠ Сборка на $ARCH: движок MLX доступен только на Apple Silicon (будет faster-whisper)."
 PY="${PYTHON:-python3}"
-VERSION="$("$PY" -c 'import re;print(re.search(r"__version__ = \"([^\"]+)\"", open("dictation/__init__.py").read()).group(1))')"
+VERSION="$("$PY" -c 'import re;print(re.search(r"__version__ = \"([^\"]+)\"", open("dictation/__init__.py", encoding="utf-8").read()).group(1))')"
 echo "== MedDictate $VERSION ($ARCH)"
 
 if ! command -v brew >/dev/null; then echo "Нужен Homebrew: https://brew.sh"; exit 1; fi
