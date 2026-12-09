@@ -1,0 +1,90 @@
+# Сборка дистрибутивов MedDictate: DMG для macOS (Apple Silicon) и установщик для Windows.
+# Запуск: при пуше тега v* или вручную (Actions → Build → Run workflow).
+# Готовые файлы — в артефактах запуска; для тега — ещё и в GitHub Release.
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: sudo apt-get update && sudo apt-get install -y libportaudio2 libegl1 libxkbcommon0
+      - run: pip install -r requirements.txt httpx
+      - run: python -m unittest discover -s tests -v
+
+  macos:
+    needs: tests
+    runs-on: macos-14            # Apple Silicon (M1)
+    env:
+      HAS_CERT: ${{ secrets.MACOS_CERT_P12 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Сертификат Developer ID (если задан в secrets)
+        if: env.HAS_CERT == 'true'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          echo "$MACOS_CERT_P12" | base64 --decode > cert.p12
+          security create-keychain -p ci build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p ci build.keychain
+          security import cert.p12 -k build.keychain -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k ci build.keychain
+      - name: Сборка
+        env:
+          PYTHON: python
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: bash packaging/build_macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MedDictate-macOS
+          path: |
+            dist/*.dmg
+            dist/selftest-macos.json
+
+  windows:
+    needs: tests
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        cuda: [false, true]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Сборка
+        shell: pwsh
+        run: |
+          if ("${{ matrix.cuda }}" -eq "true") { ./packaging/build_windows.ps1 -WithCuda } else { ./packaging/build_windows.ps1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MedDictate-Windows${{ matrix.cuda && '-cuda' || '' }}
+          path: |
+            dist/*-Setup.exe
+            dist/selftest-windows.json
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts }
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/**/*.dmg
+            artifacts/**/*-Setup.exe
