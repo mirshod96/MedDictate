@@ -362,7 +362,8 @@ class MobileMicServer:
         @app.middleware("http")
         async def lan_only(request: Request, call_next):
             host = request.client.host if request.client else None
-            if not self._client_allowed(host):
+            # вход туннеля слушает только 127.0.0.1 — туда попадает лишь cloudflared
+            if not self._via_tunnel(request.scope) and not self._client_allowed(host):
                 return JSONResponse({"error": "forbidden"}, status_code=403)
             response = await call_next(request)
             for k, v in self._security_headers().items():
@@ -401,7 +402,7 @@ class MobileMicServer:
             allowed_origins = {f"https://{ip}:{self.port}" for ip in self.ips} | {f"https://localhost:{self.port}"}
             if self.tunnel_url:
                 allowed_origins.add(self.tunnel_url)
-            if not self._client_allowed(host) or (origin and origin not in allowed_origins):
+            if (not via_tunnel and not self._client_allowed(host)) or (origin and origin not in allowed_origins):
                 await ws.close(code=1008)                     # отказ на этапе рукопожатия
                 return
             await ws.accept()
@@ -584,6 +585,7 @@ class MobileMicServer:
             ssl_certfile=str(self.cert_path), ssl_keyfile=str(self.key_path),
             log_level="warning", access_log=False, lifespan="off",
             log_config=None,          # своя настройка логов uvicorn ломается в оконной сборке без консоли
+            proxy_headers=False,      # LAN-вход: адрес клиента — только реальный адрес соединения
             ws_max_size=MAX_AUDIO_FRAME * 2, ws_ping_interval=15, ws_ping_timeout=20,
         )
         self._server = _ThreadServer(config)
@@ -615,6 +617,9 @@ class MobileMicServer:
 
         return _ThreadServer(uvicorn.Config(
             self.app, log_level="warning", access_log=False, lifespan="off", log_config=None,
+            # cloudflared подключается с 127.0.0.1 и пишет в X-Forwarded-For публичный IP телефона.
+            # Подменять им адрес клиента нельзя: проверка «только LAN» сочла бы запрос внешним (403).
+            proxy_headers=False,
             ws_max_size=MAX_AUDIO_FRAME * 2, ws_ping_interval=15, ws_ping_timeout=20, **kw))
 
     def _on_tunnel_url(self, url: Optional[str], status: str) -> None:

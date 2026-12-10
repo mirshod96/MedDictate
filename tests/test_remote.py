@@ -175,5 +175,75 @@ class TestRemoteAccess(unittest.TestCase):
         self.assertEqual(self.platform.out, [], "подделанные команды не выполняются")
 
 
+class TestRealTunnelIngress(unittest.TestCase):
+    """Настоящий uvicorn на 127.0.0.1 и заголовки, которые добавляет cloudflared (X-Forwarded-For с
+    публичным IP телефона). Ловит ошибки, которых не видно через TestClient."""
+
+    def setUp(self):
+        import asyncio
+        import socket
+        import threading
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cfg, self.platform, self.ctrl, self.server = make_stack(Path(self.tmp.name),
+                                                                    text="печень не увеличена точка")
+        self.server.cfg.allow_public_ips = False             # как в реальной конфигурации
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            self.port = sock.getsockname()[1]
+        self.server.tunnel_port = self.port
+        self.server.tunnel_url = "https://quiet-river-1234.trycloudflare.com"
+        self.uv = self.server._make_uvicorn(host="127.0.0.1", port=self.port)
+        threading.Thread(target=lambda: asyncio.run(self.uv.serve()), daemon=True).start()
+        self.assertTrue(wait_for(lambda: self.uv.started, timeout=10))
+        self.cf = {"X-Forwarded-For": "213.230.100.7", "X-Forwarded-Proto": "https",
+                   "Cf-Connecting-Ip": "213.230.100.7", "Host": "quiet-river-1234.trycloudflare.com"}
+
+    def tearDown(self):
+        self.uv.should_exit = True
+        self.ctrl.shutdown()
+        self.tmp.cleanup()
+
+    def _http(self, path, body=None):
+        import urllib.error
+        import urllib.request
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", headers=dict(self.cf),
+                                     data=json.dumps(body).encode() if body is not None else None)
+        if body is not None:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    def test_page_and_health_through_tunnel(self):
+        status, body = self._http("/")
+        self.assertEqual(status, 200, body[:200])
+        self.assertIn(b"MedDictate", body)
+        self.assertEqual(self._http("/api/health"), (200, b'{"ok":true}'))
+        self.assertEqual(self._http("/api/pair", {"pin": self.server.pin})[0], 403)   # PIN из интернета — нет
+
+    def test_full_encrypted_dictation_over_real_websocket(self):
+        from websockets.sync.client import connect
+        frag = parse_qs(urlparse(self.server.pairing_url_for(remote=True)).fragment)
+        status, body = self._http("/api/pair", {"token": frag["t"][0]})
+        self.assertEqual(status, 200, body)
+        session = json.loads(body)["session"]
+        e2e = E2E(b64url_decode(frag["k"][0]))
+        headers = {k: v for k, v in self.cf.items() if k != "Host"}
+        with connect(f"ws://127.0.0.1:{self.port}/ws?s={session}", additional_headers=headers,
+                     origin=self.server.tunnel_url, open_timeout=5) as ws:
+            kind, payload = e2e.open(ws.recv(timeout=5))
+            self.assertEqual(json.loads(payload)["type"], "config")
+            ws.send(e2e.seal(E2E_JSON, b'{"type":"rec","state":"start","mode":"ptt"}'))
+            self.assertTrue(wait_for(lambda: self.ctrl.recording))
+            pcm = np.concatenate([np.zeros(SR // 5, np.int16), tone(1.0), np.zeros(SR // 5, np.int16)])
+            for i in range(0, len(pcm), 1600):
+                ws.send(e2e.seal(E2E_AUDIO, pcm[i:i + 1600].astype("<i2").tobytes()))
+            ws.send(e2e.seal(E2E_JSON, b'{"type":"rec","state":"stop"}'))
+            self.assertTrue(wait_for(lambda: self.platform.out, timeout=6))
+        self.assertEqual("".join(self.platform.out), "Печень не увеличена.")
+
+
 if __name__ == "__main__":
     unittest.main()
