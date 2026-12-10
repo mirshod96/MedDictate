@@ -258,6 +258,8 @@ class CloudflaredTunnel:
                     if "ERR" in line:
                         log.debug("cloudflared: %s", line.strip())
                 code = self._proc.wait()
+                if self._proc.stdout is not None:
+                    self._proc.stdout.close()
                 if self._stop.is_set():
                     break
                 log.warning("cloudflared завершился (код %s), перезапуск через %.0f с", code, backoff)

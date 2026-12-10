@@ -87,11 +87,21 @@ def main() -> int:
     parser.add_argument("--no-mobile", action="store_true", help="не запускать мост смартфона")
     parser.add_argument("--self-test", action="store_true", help="проверка сборки без интерфейса")
     parser.add_argument("--out", help="файл для результата --self-test (JSON)")
+    parser.add_argument("--uninstall", action="store_true", help="удалить MedDictate (из «Установленных приложений»)")
+    parser.add_argument("--silent", action="store_true", help="вместе с --uninstall: без окон")
     args, _qt_args = parser.parse_known_args()
 
     if args.self_test:
         from dictation.selftest import run_self_test
         return run_self_test(args.out)
+    if args.uninstall:
+        from dictation.installer import ops
+        target = Path(sys.executable).resolve().parent
+        if args.silent:
+            ops.uninstall(target, remove_user_data=False)
+            return 0
+        from dictation.installer.ui import run_gui
+        return run_gui(uninstall_dir=target)
     if args.list_devices:
         import sounddevice as sd
         print(sd.query_devices())

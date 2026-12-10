@@ -1,4 +1,5 @@
-﻿# Сборка MedDictate для Windows: PyInstaller → самопроверка → установщик Inno Setup.
+﻿# Сборка MedDictate для Windows: приложение → самопроверка → современный установщик (анимированный,
+# MedDictate-…-Setup.exe) → классический установщик Inno Setup для ИТ (…-Classic-Setup.exe).
 #
 #   powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1            # CPU / GPU с внешней CUDA
 #   powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1 -WithCuda  # + встроенные cuBLAS/cuDNN
@@ -42,15 +43,29 @@ function Sign($file) {
 }
 Sign "dist\MedDictate\MedDictate.exe"
 
-Write-Host "== Установщик"
+$suffix = if ($WithCuda) { "-cuda" } else { "" }
+
+Write-Host "== Современный установщик"
+python packaging\windows\make_payload.py dist\MedDictate build\payload --variant ($(if ($WithCuda) { "cuda" } else { "cpu" }))
+if ($LASTEXITCODE -ne 0) { throw "Не удалось упаковать payload" }
+$env:MEDDICTATE_SETUP_SUFFIX = $suffix
+pyinstaller --noconfirm --clean packaging\windows\setup.spec
+if ($LASTEXITCODE -ne 0) { throw "Сборка установщика завершилась с ошибкой" }
+$setup = "dist\MedDictate-$version-Windows-x64$suffix-Setup.exe"
+$p = Start-Process -FilePath $setup -ArgumentList "--self-test","--out","dist\selftest-setup.json" -Wait -PassThru
+if ($p.ExitCode -ne 0) { Get-Content dist\selftest-setup.json; throw "Самопроверка установщика не пройдена" }
+Sign $setup
+Write-Host "установщик OK: $setup"
+
+Write-Host "== Классический установщик (Inno Setup, для ИТ)"
 $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") |
     Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) {
-    Write-Warning "Inno Setup 6 не найден (winget install JRSoftware.InnoSetup). Портативная сборка: dist\MedDictate\"
+    Write-Warning "Inno Setup 6 не найден (winget install JRSoftware.InnoSetup) — классический установщик пропущен"
+    Write-Host "✅ Готово: $setup"
     exit 0
 }
-$suffix = if ($WithCuda) { "-cuda" } else { "" }
 & $iscc "/DAppVersion=$version" "/DSuffix=$suffix" packaging\windows\installer.iss
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup завершился с ошибкой" }
-Get-ChildItem dist\*.exe | ForEach-Object { Sign $_.FullName }
-Write-Host "✅ Готово: dist\MedDictate-$version-Windows-x64$suffix-Setup.exe"
+Sign "dist\MedDictate-$version-Windows-x64$suffix-Classic-Setup.exe"
+Write-Host "✅ Готово: $setup (современный) и …-Classic-Setup.exe (для ИТ)"

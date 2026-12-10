@@ -27,7 +27,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir=..\..\dist
-OutputBaseFilename={#AppName}-{#AppVersion}-Windows-x64{#Suffix}-Setup
+OutputBaseFilename={#AppName}-{#AppVersion}-Windows-x64{#Suffix}-Classic-Setup
 SetupIconFile=..\..\assets\icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
 ; lzma2/max на ~1–2 ГБ (вариант с CUDA) сжимается больше часа — используем normal + многопоточность

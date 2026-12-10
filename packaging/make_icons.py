@@ -39,12 +39,57 @@ def draw() -> Image.Image:
     return img
 
 
+BOLD_FONTS = ["segoeuib.ttf", "C:/Windows/Fonts/segoeuib.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+              "DejaVuSans-Bold.ttf", "arialbd.ttf"]
+REGULAR_FONTS = ["segoeui.ttf", "C:/Windows/Fonts/segoeui.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf",
+                 "DejaVuSans.ttf", "arial.ttf"]
+
+
+def _font(candidates, size):
+    from PIL import ImageFont
+    for name in candidates:
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    return None
+
+
+def draw_splash(icon: Image.Image):
+    """Заставка установщика (показывается, пока Windows распаковывает Setup.exe)."""
+    w, h = 520, 260
+    img = Image.new("RGB", (w, h))
+    d = ImageDraw.Draw(img)
+    for y in range(h):
+        t = y / (h - 1)
+        d.line([(0, y), (w, y)], fill=(int(11 + 9 * t), int(16 + 11 * t), int(34 + 24 * t)))
+    glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    for r in range(120, 0, -4):
+        a = int(70 * (1 - r / 120) ** 2)
+        gd.ellipse([110 - r, 120 - r, 110 + r, 120 + r], fill=(61, 123, 255, a))
+    img.paste(glow, (0, 0), glow)
+    img.paste(icon.resize((120, 120), Image.LANCZOS), (50, 60), icon.resize((120, 120), Image.LANCZOS))
+    big = _font(BOLD_FONTS, 34)
+    small = _font(REGULAR_FONTS, 15)
+    if big is None or small is None:
+        return None                                   # нет шрифта с кириллицей — оставим готовую картинку
+    d.text((200, 88), "MedDictate", font=big, fill=(238, 242, 255))
+    d.text((202, 136), "Медицинская голосовая диктовка", font=small, fill=(154, 164, 199))
+    d.rounded_rectangle([200, 175, 480, 179], radius=2, fill=(40, 50, 90))
+    d.rounded_rectangle([200, 175, 320, 179], radius=2, fill=(61, 123, 255))
+    return img
+
+
 def main() -> None:
     ASSETS.mkdir(exist_ok=True)
     img = draw()
     img.save(ASSETS / "icon.png")
     img.save(ASSETS / "icon.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
     img.save(ASSETS / "icon.icns")
+    splash = draw_splash(img)
+    if splash is not None:
+        splash.save(ASSETS / "setup_splash.png")
     print("Иконки сохранены в", ASSETS)
 
 
