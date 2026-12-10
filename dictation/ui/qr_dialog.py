@@ -17,7 +17,8 @@ HELP_LAN = (
     "4. На телефоне нажмите «Включить микрофон».")
 HELP_REMOTE = (
     "Телефон может быть в любой сети: мобильный интернет, другой Wi-Fi.\n"
-    "1. Дождитесь, пока появится QR-код (компьютер подключается к Cloudflare, 5–20 с).\n"
+    "1. Дождитесь QR-кода: компьютер подключается к Cloudflare и проверяет, что адрес открывается\n"
+    "   из интернета (обычно 10–40 с). Если телефон пишет «сервер не найден» — «Новый адрес».\n"
     "2. Отсканируйте его камерой телефона — предупреждений о сертификате не будет.\n"
     "3. Нажмите «Включить микрофон».\n"
     "🔒 Звук и текст шифруются на телефоне ключом из QR-кода: Cloudflare и интернет-провайдер "
@@ -71,12 +72,17 @@ class PairingDialog(QDialog):
 
         new_btn = QPushButton("Новый код")
         new_btn.clicked.connect(lambda: server.rotate_pairing())
+        self.new_addr_btn = QPushButton("Новый адрес")
+        self.new_addr_btn.setToolTip("Перезапустить туннель с новым адресом — если телефон пишет "
+                                     "«сервер не найден»")
+        self.new_addr_btn.clicked.connect(
+            lambda: threading.Thread(target=self.server.restart_remote, daemon=True).start())
         revoke_btn = QPushButton("Отключить все телефоны")
         revoke_btn.clicked.connect(lambda: server.revoke_all())
         close_btn = QPushButton("Закрыть")
         close_btn.clicked.connect(self.hide)
         buttons = QHBoxLayout()
-        for b in (new_btn, revoke_btn, close_btn):
+        for b in (new_btn, self.new_addr_btn, revoke_btn, close_btn):
             buttons.addWidget(b)
 
         lay = QVBoxLayout(self)
@@ -110,6 +116,7 @@ class PairingDialog(QDialog):
 
     def refresh(self) -> None:
         remote = self._remote()
+        self.new_addr_btn.setVisible(remote)
         self.help_lbl.setText(HELP_REMOTE if remote else HELP_LAN)
         self.pin_title.setVisible(not remote)
         self.pin_lbl.setVisible(not remote)

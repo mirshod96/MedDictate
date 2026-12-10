@@ -22,6 +22,8 @@ import os
 import platform
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -61,10 +63,69 @@ def parse_checksums(release_body: str) -> dict:
     return sums
 
 
-def _http_get(url: str, timeout: float = 60) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "MedDictate", "Accept": "*/*"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+def ssl_context() -> ssl.SSLContext:
+    """В собранном приложении системные корневые сертификаты Python может не найти —
+    используем набор certifi (входит в сборку), иначе системный."""
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:  # noqa: BLE001
+        return ssl.create_default_context()
+
+
+def _http_get(url: str, timeout: float = 60, headers: Optional[dict] = None) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "MedDictate", "Accept": "*/*", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as resp:
         return resp.read()
+
+
+def doh_resolve(host: str, timeout: float = 5) -> list:
+    """IPv4-адреса через DNS-over-HTTPS Cloudflare (1.1.1.1). Не трогает системный кэш DNS —
+    иначе ранний «адрес не найден» застрял бы в кэше компьютера."""
+    data = json.loads(_http_get(f"https://cloudflare-dns.com/dns-query?name={host}&type=A", timeout,
+                                {"Accept": "application/dns-json"}))
+    return [a["data"] for a in data.get("Answer", []) if a.get("type") == 1]
+
+
+def resolve_host(host: str) -> list:
+    """Сначала DNS-over-HTTPS; если он закрыт в сети клиники — системный DNS компьютера."""
+    try:
+        return doh_resolve(host)
+    except Exception:  # noqa: BLE001
+        infos = socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
+        return sorted({i[4][0] for i in infos})
+
+
+def https_health_via_ip(host: str, ip: str, timeout: float = 8) -> bool:
+    """GET https://host/api/health, подключаясь к уже известному IP (сертификат проверяется по имени host).
+    Успех означает, что весь путь интернет → Cloudflare → туннель → MedDictate работает."""
+    with socket.create_connection((ip, 443), timeout=timeout) as raw:
+        with ssl_context().wrap_socket(raw, server_hostname=host) as s:
+            s.sendall(f"GET /api/health HTTP/1.1\r\nHost: {host}\r\nUser-Agent: MedDictate\r\n"
+                      "Connection: close\r\n\r\n".encode())
+            resp = b""
+            while len(resp) < 65536:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                resp += chunk
+    return resp.startswith(b"HTTP/1.1 200") and b'"ok"' in resp
+
+
+def wait_until_reachable(url: str, stop: threading.Event, deadline_s: float = 90,
+                         resolve=resolve_host, probe=https_health_via_ip) -> bool:
+    """Ждёт, пока новый адрес туннеля появится в DNS и начнёт отвечать. True — проверено."""
+    host = url.split("://", 1)[1].split("/")[0]
+    end = time.monotonic() + deadline_s
+    while time.monotonic() < end and not stop.is_set():
+        try:
+            for ip in resolve(host):
+                if probe(host, ip):
+                    return True
+        except Exception as exc:  # noqa: BLE001 — запись ещё не появилась / сеть
+            log.debug("Проверка туннеля: %s", exc)
+        stop.wait(2.0)
+    return False
 
 
 def find_cloudflared(bin_dir: Path, configured: Optional[str] = None) -> Optional[Path]:
@@ -184,13 +245,16 @@ class CloudflaredTunnel:
                 if self.tunnel_token and self.tunnel_hostname:
                     self._set(f"https://{self.tunnel_hostname}", "подключено (постоянный адрес)")
                 started = time.monotonic()
+                pending = None
                 for line in self._proc.stdout:                         # журнал cloudflared построчно
                     if self._stop.is_set():
                         break
                     m = _URL_RE.search(line)
-                    if m and not self.tunnel_token and self.url != m.group(0):
-                        self._set(m.group(0), "подключено")
-                        log.info("Туннель через интернет: %s", m.group(0))
+                    if m and not self.tunnel_token and m.group(0) != pending:
+                        pending = m.group(0)
+                        log.info("Туннель через интернет: %s (проверка доступности…)", pending)
+                        self._set(None, "адрес получен, проверка доступности из интернета…")
+                        threading.Thread(target=self._verify, args=(pending,), daemon=True).start()
                     if "ERR" in line:
                         log.debug("cloudflared: %s", line.strip())
                 code = self._proc.wait()
@@ -207,6 +271,21 @@ class CloudflaredTunnel:
                 break
             backoff = min(backoff * 2, 120.0)
         self._set(None, "выключено")
+
+    def _verify(self, url: str) -> None:
+        """QR-код показываем только когда адрес реально открывается из интернета: если телефон
+        спросит DNS слишком рано, оператор может запомнить «адрес не найден» на несколько минут."""
+        ok = wait_until_reachable(url, self._stop)
+        if self._stop.is_set():
+            return
+        time.sleep(1.5)                                # запас на распространение записи DNS
+        if ok:
+            self._set(url, "подключено, адрес проверен")
+            log.info("Туннель доступен из интернета: %s", url)
+        else:
+            self._set(url, "подключено (проверить доступность не удалось — если телефон не откроет "
+                           "страницу, подождите минуту или нажмите «Новый адрес»)")
+            log.warning("Не удалось подтвердить доступность туннеля %s", url)
 
     def stop(self) -> None:
         self._stop.set()

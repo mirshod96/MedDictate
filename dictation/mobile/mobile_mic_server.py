@@ -643,6 +643,12 @@ class MobileMicServer:
         self._tunnel.start()
         log.info("Доступ через интернет включается (локальный вход 127.0.0.1:%s)", self.tunnel_port)
 
+    def restart_remote(self) -> None:
+        """Новый адрес туннеля: помогает, если телефон/оператор запомнил «адрес не найден»."""
+        self.stop_remote()
+        time.sleep(0.5)
+        self.start_remote()
+
     def stop_remote(self) -> None:
         tunnel, self._tunnel = self._tunnel, None
         if tunnel is not None:

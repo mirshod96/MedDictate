@@ -1,5 +1,5 @@
 """MedDictate — локальная медицинская голосовая диктовка (Windows / macOS / смартфон)."""
 
-__version__ = "1.0.2"
+__version__ = "1.0.4"
 APP_NAME = "MedDictate"
 BUNDLE_ID = "com.meddictate.app"

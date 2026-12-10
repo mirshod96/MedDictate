@@ -47,15 +47,52 @@ class TestTunnelHelpers(unittest.TestCase):
                             "sleep 30\n")
             fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
             seen = []
+            checked = []
+            original = tun.wait_until_reachable
+            tun.wait_until_reachable = lambda url, stop: checked.append(url) or True   # без интернета
+            self.addCleanup(setattr, tun, "wait_until_reachable", original)
             t = tun.CloudflaredTunnel("http://127.0.0.1:5555", Path(d) / "bin", configured_binary=str(fake),
                                       on_url=lambda url, status: seen.append((url, status)))
             t.start()
             self.assertTrue(wait_for(lambda: t.url is not None, timeout=5), seen)
             self.assertEqual(t.url, "https://quiet-river-1234.trycloudflare.com")
+            self.assertEqual(checked, ["https://quiet-river-1234.trycloudflare.com"], "адрес проверен до показа")
+            self.assertTrue(any(u is None and "проверка" in st for u, st in seen), "сначала — статус проверки")
             self.assertIn("--url http://127.0.0.1:5555", args_file.read_text())
             self.assertIn("--no-autoupdate", args_file.read_text())
             t.stop()
             self.assertTrue(wait_for(lambda: t.status == "выключено", timeout=8))
+
+
+class TestReachability(unittest.TestCase):
+    def test_waits_until_dns_and_health_ok(self):
+        import threading
+        calls = {"dns": 0}
+
+        def resolve(host):
+            calls["dns"] += 1
+            return [] if calls["dns"] < 3 else ["104.16.0.1"]        # запись появилась на 3-й попытке
+
+        ok = tun.wait_until_reachable("https://a-b.trycloudflare.com", threading.Event(), deadline_s=20,
+                                      resolve=resolve, probe=lambda h, ip: h == "a-b.trycloudflare.com")
+        self.assertTrue(ok)
+        self.assertEqual(calls["dns"], 3)
+
+    def test_gives_up_and_stops(self):
+        import threading
+        stop = threading.Event()
+        t0 = time.time()
+        self.assertFalse(tun.wait_until_reachable("https://x.trycloudflare.com", stop, deadline_s=3,
+                                                  resolve=lambda h: (_ for _ in ()).throw(OSError("no net")),
+                                                  probe=lambda h, ip: True))
+        self.assertLess(time.time() - t0, 6)
+        stop.set()
+        self.assertFalse(tun.wait_until_reachable("https://x.trycloudflare.com", stop, deadline_s=30,
+                                                  resolve=lambda h: [], probe=lambda h, ip: True))
+
+    def test_ssl_context_has_ca_bundle(self):
+        ctx = tun.ssl_context()
+        self.assertGreater(len(ctx.get_ca_certs()) + ctx.cert_store_stats()["x509_ca"], 0)
 
 
 class TestRemoteAccess(unittest.TestCase):
