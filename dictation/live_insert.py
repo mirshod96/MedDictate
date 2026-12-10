@@ -2,8 +2,7 @@
 
 Whisper распознаёт фразу целиком, поэтому «живость» строится так (LocalAgreement):
   * раз в ~1 с начатая фраза распознаётся заново → гипотеза H(n);
-  * в поле печатается только часть, общая для H(n-1) и H(n), без последнего слова
-    (его Whisper ещё может переписать);
+  * в поле печатаются целые слова, общие для H(n-1) и H(n) (два распознавания подряд согласны);
   * когда фраза закончилась, приходит окончательный текст F. Если напечатанное C
     расходится с F, лишние символы стираются Backspace и допечатывается правильный хвост.
 
@@ -27,21 +26,20 @@ def common_prefix_len(a: str, b: str) -> int:
     return n
 
 
-def _before_last_word(text: str) -> int:
-    """Длина текста без последнего (возможно недоговорённого) слова."""
-    stripped = text.rstrip()
-    cut = max(stripped.rfind(" "), stripped.rfind("\n"))
-    return cut + 1 if cut >= 0 else 0
+def _boundary(text: str, i: int) -> bool:
+    return i >= len(text) or text[i] in " \n"
 
 
 def stable_prefix(prev: str, cur: str) -> str:
-    """Часть, на которой сошлись две гипотезы подряд, обрезанная до границы слова
-    и без последнего слова текущей гипотезы."""
-    n = min(common_prefix_len(prev, cur), _before_last_word(cur))
+    """Общее начало двух гипотез подряд по целым словам (LocalAgreement-2).
+    Слово печатается, когда два распознавания подряд дали его одинаково —
+    в том числе последнее, если фраза не изменилась (врач сделал короткую паузу)."""
+    n = common_prefix_len(prev, cur)
+    while n > 0 and not (_boundary(prev, n) and _boundary(cur, n)):
+        n -= 1                                       # откат к границе слова, общей для обеих гипотез
     p = cur[:n]
-    if n < len(cur) and p and not p.endswith((" ", "\n")):
-        cut = max(p.rfind(" "), p.rfind("\n"))
-        p = p[:cut + 1] if cut >= 0 else ""
+    if n < len(cur) and cur[n] in " \n" and (n == len(prev) or prev[n] == cur[n]):
+        p += cur[n]                                  # пробел после подтверждённого слова
     return p
 
 

@@ -32,7 +32,7 @@ class ModelInfo:
 CATALOG = {
     "mlx": [
         ModelInfo("mlx-community/whisper-large-v3-turbo", "Large-v3 Turbo", 1.6,
-                  "Рекомендуется: почти как Large-v3, но в несколько раз быстрее"),
+                  "Почти как Large-v3, но в несколько раз быстрее"),
         ModelInfo("mlx-community/whisper-large-v3-mlx", "Large-v3", 3.1,
                   "Максимальная точность, нужно ≥16 ГБ памяти"),
         ModelInfo("mlx-community/whisper-large-v3-mlx-8bit", "Large-v3 (8-bit)", 1.7,
@@ -43,11 +43,11 @@ CATALOG = {
     ],
     "faster-whisper": [
         ModelInfo("mobiuslabsgmbh/faster-whisper-large-v3-turbo", "Large-v3 Turbo", 1.6,
-                  "Рекомендуется: видеокарта NVIDIA или мощный процессор"),
+                  "Точнее Medium и Small; для видеокарты NVIDIA или мощного процессора"),
         ModelInfo("Systran/faster-whisper-large-v3", "Large-v3", 3.1,
                   "Максимальная точность, нужна видеокарта NVIDIA (≥6 ГБ)"),
-        ModelInfo("Systran/faster-whisper-medium", "Medium", 1.5, "Компьютеры без видеокарты"),
-        ModelInfo("Systran/faster-whisper-small", "Small", 0.5, "Слабые компьютеры"),
+        ModelInfo("Systran/faster-whisper-medium", "Medium", 1.5, "Компромисс точности и скорости"),
+        ModelInfo("Systran/faster-whisper-small", "Small", 0.5, "Самая быстрая; хуже на редких терминах"),
     ],
 }
 

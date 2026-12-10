@@ -45,8 +45,9 @@ class STTConfig:
     compute_type: str = "auto"         # auto | float16 | int8_float16 | int8 | float32
     model_dir: str = "models"          # куда скачивать/откуда брать модели
     offline_mode: bool = False         # True — никаких обращений к сети, модель только локально
-    beam_size: int = 5
-    cpu_threads: int = 0               # 0 — автоматически
+    beam_size: int = 5                 # видеокарта: точнее
+    beam_size_cpu: int = 1             # процессор: жадный поиск — в 3–5 раз быстрее при почти той же точности
+    cpu_threads: int = 0               # 0 — все физические ядра (но не больше 8)
     use_hotwords: bool = False         # доп. подсказка терминов (если версия faster-whisper поддерживает)
     max_prompt_tokens: int = 200       # лимит initial_prompt (у Whisper окно ~224 токена)
     no_speech_threshold: float = 0.6

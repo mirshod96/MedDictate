@@ -64,9 +64,9 @@ class MLXRecognizer(BaseRecognizer):
         self._call(self._load_impl)
 
     def transcribe(self, audio: np.ndarray, initial_prompt: Optional[str] = None,
-                   hotwords: Optional[str] = None) -> str:
+                   hotwords: Optional[str] = None, fast: bool = False) -> str:
         # hotwords в mlx-whisper не поддерживаются — термины передаются через initial_prompt
-        return self._call(self._transcribe_impl, audio, initial_prompt)
+        return self._call(self._transcribe_impl, audio, initial_prompt, fast)
 
     def count_tokens(self, text: str) -> int:
         if self._tokenizer is not None:
@@ -91,7 +91,7 @@ class MLXRecognizer(BaseRecognizer):
         self._loaded = True
         log.info("Модель готова: %s", self.device_info)
 
-    def _transcribe_impl(self, audio: np.ndarray, initial_prompt: Optional[str]) -> str:
+    def _transcribe_impl(self, audio: np.ndarray, initial_prompt: Optional[str], fast: bool = False) -> str:
         import mlx_whisper
         result = mlx_whisper.transcribe(
             self.to_float(audio),
@@ -99,7 +99,7 @@ class MLXRecognizer(BaseRecognizer):
             language=self.language,
             initial_prompt=initial_prompt or None,
             condition_on_previous_text=False,
-            temperature=(0.0, 0.2, 0.4),
+            temperature=(0.0,) if fast else (0.0, 0.2, 0.4),
             no_speech_threshold=self.cfg.no_speech_threshold,
             logprob_threshold=self.cfg.log_prob_threshold,
             word_timestamps=False,

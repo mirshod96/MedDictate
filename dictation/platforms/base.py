@@ -35,6 +35,14 @@ class PlatformAPI:
     def ensure_focus(self, target: Optional[Any]) -> None:
         """Вернуть фокус целевому окну, если его перехватило наше приложение."""
 
+    def can_insert(self) -> bool:
+        """Есть ли у программы право посылать нажатия клавиш (macOS: «Универсальный доступ»)."""
+        return True
+
+    def is_self_focused(self) -> bool:
+        """Активно окно самого MedDictate (QR, настройки) и другого окна для вставки не известно."""
+        return False
+
     # --- ввод ----------------------------------------------------------------------------
     def wait_modifiers_released(self, timeout: float = 1.5) -> None: ...
 

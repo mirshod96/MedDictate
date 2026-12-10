@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
 import struct
 import sys
 import time
@@ -114,6 +115,8 @@ if IS_WINDOWS:
     _user32 = ctypes.WinDLL("user32", use_last_error=True)
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     _user32.GetForegroundWindow.restype = wintypes.HWND
+    _user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    _user32.GetWindowThreadProcessId.restype = wintypes.DWORD
     _user32.OpenClipboard.argtypes = [wintypes.HWND]
     _user32.OpenClipboard.restype = wintypes.BOOL
     _user32.CloseClipboard.restype = wintypes.BOOL
@@ -162,6 +165,14 @@ class WindowsPlatform(KeyboardLibPlatform):
         # только дескриптор: заголовок окна не читаем — там бывает ФИО пациента
         hwnd = _user32.GetForegroundWindow()
         return int(hwnd) if hwnd else None
+
+    def is_self_focused(self) -> bool:
+        hwnd = _user32.GetForegroundWindow()
+        if not hwnd:
+            return False
+        pid = wintypes.DWORD()
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return pid.value == os.getpid()
 
     def clipboard_has_non_text(self) -> bool:
         try:

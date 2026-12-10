@@ -178,6 +178,18 @@ class MacPlatform(PlatformAPI):
             return False
         return a[1] is None or b[1] is None or a[1] == b[1]
 
+    def can_insert(self) -> bool:
+        try:
+            from ApplicationServices import AXIsProcessTrusted
+            return bool(AXIsProcessTrusted())
+        except Exception:
+            return True
+
+    def is_self_focused(self) -> bool:
+        app = NSWorkspace.sharedWorkspace().frontmostApplication()
+        return (app is not None and int(app.processIdentifier()) == self._own_pid
+                and self._last_external is None)
+
     def ensure_focus(self, target) -> None:
         if not target:
             return

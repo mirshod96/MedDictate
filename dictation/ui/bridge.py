@@ -17,6 +17,7 @@ class UiBridge(QObject):
     phone_changed = pyqtSignal(bool, str)
     pairing_changed = pyqtSignal()
     partial_changed = pyqtSignal(str)
+    permission_requested = pyqtSignal(str)
     show_requested = pyqtSignal()               # повторный запуск приложения → показать панель
 
     # --- приёмник событий контроллера ----------------------------------------------------
@@ -34,6 +35,9 @@ class UiBridge(QObject):
 
     def held(self, has_text: bool) -> None:
         self.held_changed.emit(has_text)
+
+    def permission_needed(self, kind: str) -> None:
+        self.permission_requested.emit(kind)
 
     def partial(self, text: str) -> None:
         self.partial_changed.emit(text or "")

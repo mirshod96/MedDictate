@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Optional
@@ -36,7 +37,8 @@ class BaseRecognizer:
         raise NotImplementedError
 
     def transcribe(self, audio: np.ndarray, initial_prompt: Optional[str] = None,
-                   hotwords: Optional[str] = None) -> str:
+                   hotwords: Optional[str] = None, fast: bool = False) -> str:
+        """fast=True — для живого ввода: один проход (жадный поиск, без повторов с температурой)."""
         raise NotImplementedError
 
     def count_tokens(self, text: str) -> int:
@@ -90,8 +92,9 @@ class FasterWhisperRecognizer(BaseRecognizer):
         if Path(ref).expanduser().is_dir():
             ref = str(Path(ref).expanduser())
         self.model_dir.mkdir(parents=True, exist_ok=True)
+        threads = self.cfg.cpu_threads or max(2, min(8, (os.cpu_count() or 4) // 2 or 2))
         return WhisperModel(ref, device=device, compute_type=compute, download_root=str(self.model_dir),
-                            local_files_only=self.cfg.offline_mode, cpu_threads=self.cfg.cpu_threads)
+                            local_files_only=self.cfg.offline_mode, cpu_threads=threads)
 
     def load(self) -> None:
         device, compute = self._resolve_device()
@@ -104,7 +107,8 @@ class FasterWhisperRecognizer(BaseRecognizer):
             log.warning("Не удалось запустить на GPU (%s). Переключаюсь на CPU/int8.", exc)
             device, compute = "cpu", "int8"
             self.model = self._create(device, compute)
-        self.device_info = f"{self.cfg.model} · {device}/{compute}"
+        self.on_cpu = device == "cpu"
+        self.device_info = f"{Path(self.cfg.model).name} · {device}/{compute}"
         try:
             self._supports_hotwords = "hotwords" in inspect.signature(self.model.transcribe).parameters
         except (TypeError, ValueError):
@@ -118,12 +122,15 @@ class FasterWhisperRecognizer(BaseRecognizer):
         except Exception:
             return super().count_tokens(text)
 
-    def transcribe(self, audio, initial_prompt=None, hotwords=None) -> str:
+    def transcribe(self, audio, initial_prompt=None, hotwords=None, fast=False) -> str:
         if self.model is None:
             raise RuntimeError("Модель не загружена")
-        kwargs = dict(language=self.language, beam_size=self.cfg.beam_size,
+        on_cpu = getattr(self, "on_cpu", False)
+        beam = 1 if fast else (self.cfg.beam_size_cpu if on_cpu else self.cfg.beam_size)
+        temps = [0.0] if fast else ([0.0, 0.4] if on_cpu else [0.0, 0.2, 0.4])
+        kwargs = dict(language=self.language, beam_size=beam,
                       initial_prompt=initial_prompt or None, condition_on_previous_text=False,
-                      vad_filter=False, without_timestamps=True, temperature=[0.0, 0.2, 0.4])
+                      vad_filter=False, without_timestamps=True, temperature=temps)
         if hotwords and self.cfg.use_hotwords and self._supports_hotwords:
             kwargs["hotwords"] = hotwords
         segments, _info = self.model.transcribe(self.to_float(audio), **kwargs)

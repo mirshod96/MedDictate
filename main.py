@@ -217,7 +217,7 @@ def main() -> int:
     hud_menu = [("Настройки…", show_settings)]
     if server:
         hud_menu.append(("Подключить смартфон (QR-код)…", show_qr))
-    hud_menu += [("Модель распознавания…", show_model), None,
+    hud_menu += [("Диагностика и модель…", show_model), None,
                  ("Скрыть панель (вернуть — снова открыть MedDictate)", lambda: hud.hide()), None,
                  (f"Выйти из {APP_NAME}", app.quit)]
     hud = HudWidget(bridge, controller, platform, cfg.hotkeys, show_preview=cfg.privacy.show_preview,
@@ -243,7 +243,7 @@ def main() -> int:
         on_permissions = lambda: show_permission_dialog(platform, platform.check_permissions(request=False))  # noqa: E731
     tray = TrayMenu(app, bridge, controller, hud, on_show_qr=show_qr if server else None,
                     on_permissions=on_permissions,
-                    extra=[("Настройки…", show_settings), ("Модель распознавания…", show_model),
+                    extra=[("Настройки…", show_settings), ("Диагностика и модель…", show_model),
                            ("О программе", lambda: show_about(cfg, controller.recognizer))])
     if cfg.ui.show_hud:
         hud.show()
@@ -256,6 +256,30 @@ def main() -> int:
         tray.tray.hide()
         local_server.close()
         lock.unlock()
+
+    # нет права вставлять текст → показать окно разрешений (не чаще раза в 2 минуты)
+    import time as _time
+    last_perm = {"t": 0.0}
+
+    def on_permission(_kind: str) -> None:
+        if platform.name == "macos" and _time.monotonic() - last_perm["t"] > 120:
+            last_perm["t"] = _time.monotonic()
+            show_permission_dialog(platform, platform.check_permissions(request=True))
+
+    bridge.permission_requested.connect(on_permission)
+
+    # телефон подключился → закрыть окно QR и вернуть фокус в программу, куда диктуют
+    from PyQt6.QtCore import QTimer
+
+    def on_phone(connected: bool, _info: str) -> None:
+        dlg = dialogs.get("qr")
+        if connected and dlg is not None and dlg.isVisible():
+            def close_and_refocus() -> None:
+                dlg.hide()
+                platform.ensure_focus(platform.get_focus_target())
+            QTimer.singleShot(1800, close_and_refocus)
+
+    bridge.phone_changed.connect(on_phone)
 
     app.aboutToQuit.connect(shutdown)
     controller.start()

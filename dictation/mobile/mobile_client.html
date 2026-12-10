@@ -339,6 +339,7 @@ function connect() {
 function handle(msg) {
   switch (msg.type) {
     case 'config':
+      if (!S.greeted) { S.greeted = true; toast('Подключено. На компьютере поставьте курсор в поле для текста (Word, МИС).', 5000); }
       $('profile').textContent = msg.profile || '';
       setStatus(msg.status, msg.detail);
       renderButtons($('quick'), msg.commands, (c) => send({ type: 'cmd', id: c.id }));

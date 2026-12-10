@@ -61,7 +61,7 @@ class FakeRecognizer:
     def count_tokens(self, t):
         return len(t) // 3
 
-    def transcribe(self, audio, prompt=None, hotwords=None):
+    def transcribe(self, audio, prompt=None, hotwords=None, fast=False):
         self.calls += 1
         return self.text
 
@@ -245,6 +245,13 @@ class TestEndToEnd(unittest.TestCase):
 
     def test_live_insert_types_while_speaking_and_fixes_at_end(self):
         """Живой ввод: слова появляются в поле во время речи, в конце — точная правка Backspace."""
+        self._live_scenario(speech_s=3.0, word_s=0.55)
+
+    def test_live_insert_short_phrase(self):
+        """Короткая фраза (~1,6 с), как обычно диктуют врачи: текст тоже появляется до паузы."""
+        self._live_scenario(speech_s=1.6, word_s=0.35)
+
+    def _live_scenario(self, speech_s: float, word_s: float):
         field = []                                            # имитация текстового поля
 
         def paste(text, cfg):
@@ -257,7 +264,6 @@ class TestEndToEnd(unittest.TestCase):
                 field.extend(f"<{name}>")
 
         self.platform.paste_text, self.platform.send_key = paste, key
-        speech_s = 3.0
         words = "печень не увеличена контуры ровные".split()
 
         class Growing:
@@ -265,14 +271,13 @@ class TestEndToEnd(unittest.TestCase):
             def load(self): ...
             def close(self): ...
             def count_tokens(self, t): return len(t) // 3
-            def transcribe(self, audio, prompt=None, hotwords=None):
+            def transcribe(self, audio, prompt=None, hotwords=None, fast=False):
                 dur = len(audio) / SR
                 if dur >= speech_s + 0.3:                     # окончательный вариант фразы (с паузой в конце)
                     return "печень не увеличена запятая контуры ровные точка"
-                return " ".join(words[:max(1, int(dur / 0.55))])
+                return " ".join(words[:max(1, int(dur / word_s))])
 
         self.ctrl.recognizer = Growing()
-        self.ctrl.PREVIEW_INTERVAL_S = 0.15
         typed_before_end = ""
         with self.client.websocket_connect(f"/ws?s={self.session}") as ws:
             self._messages_until(ws, "config")
@@ -303,3 +308,68 @@ class TestEndToEnd(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestInsertionBlocked(unittest.TestCase):
+    """Текст не должен «пропадать молча»: нет разрешения или курсор в окне самого MedDictate."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cfg, self.platform, self.ctrl, self.server = make_stack(Path(self.tmp.name),
+                                                                    text="печень не увеличена точка")
+        self.events = []
+
+        class Sink:
+            def __getattr__(s, name):
+                return lambda *a: self.events.append((name, a))
+        self.ctrl.add_sink(Sink())
+
+    def tearDown(self):
+        self.ctrl.shutdown()
+        self.tmp.cleanup()
+
+    def _dictate(self):
+        self.ctrl.set_source("mobile")
+        self.ctrl.remote_record(True, "ptt")
+        self.ctrl.feed_mobile_audio(np.concatenate([np.zeros(SR // 5, np.int16), tone(1.0),
+                                                    np.zeros(SR // 5, np.int16)]))
+        self.ctrl.remote_record(False)
+
+    def test_no_permission_holds_text_and_explains(self):
+        self.platform.can_insert = lambda: False
+        self._dictate()
+        self.assertTrue(wait_for(lambda: any(n == "held" and a == (True,) for n, a in self.events), timeout=6))
+        self.assertEqual(self.platform.out, [], "без разрешения ничего не посылаем")
+        errors = [a[0] for n, a in self.events if n == "error"]
+        self.assertTrue(any("Универсальный доступ" in e for e in errors), errors)
+        self.assertTrue(any(n == "permission_needed" for n, a in self.events))
+        self.assertIn(("preview", ("Печень не увеличена.",)), self.events, "текст виден на телефоне/панели")
+        self.platform.can_insert = lambda: True                  # разрешение выдали → кнопка ⤓
+        self.ctrl.insert_held()
+        self.assertTrue(wait_for(lambda: self.platform.out == ["Печень не увеличена."]))
+
+    def test_own_window_focused_holds_text(self):
+        self.platform.is_self_focused = lambda: True
+        self._dictate()
+        self.assertTrue(wait_for(lambda: any(n == "held" for n, a in self.events), timeout=6))
+        self.assertEqual(self.platform.out, [])
+        self.assertTrue(any("Курсор не в поле" in a[0] for n, a in self.events if n == "error"))
+
+
+class TestSlowComputer(unittest.TestCase):
+    def test_slow_recognition_disables_live_and_warns(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg, platform, ctrl, server = make_stack(Path(d), text="печень")
+            events = []
+
+            class Sink:
+                def __getattr__(s, name):
+                    return lambda *a: events.append((name, a))
+            ctrl.add_sink(Sink())
+            for _ in range(3):
+                ctrl._track_speed(elapsed=9.0, dur=6.0)          # 1.5 с на 1 с речи
+            self.assertTrue(ctrl._slow)
+            self.assertEqual(sum(1 for n, a in events if n == "error" and "медленно" in a[0]), 1, "одно сообщение")
+            ctrl._track_speed(elapsed=1.0, dur=6.0)
+            self.assertTrue(ctrl._slow, "не переключается туда-сюда")
+            ctrl.shutdown()

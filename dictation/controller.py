@@ -60,6 +60,9 @@ class DictationController:
         self._preview_thread = threading.Thread(target=self._preview_loop, name="live-preview", daemon=True)
         self._stt_lock = threading.Lock()       # один вызов движка за раз; предпросмотр уступает финалу
         self._live = LiveSession()              # живой ввод текущей фразы
+        self._rtf: Optional[float] = None       # время распознавания / длительность речи (сглаженное)
+        self._slow = False                      # компьютер не успевает — предпросмотр и живой ввод выключены
+        self._backlog_warned = 0.0
 
         self._loading = True
         self._error: Optional[str] = None
@@ -310,6 +313,9 @@ class DictationController:
             text, self._held_text = self._held_text, None
         self._emit("held", False)
         if text:
+            if not self.platform.can_insert():
+                self._hold(text, self._insert_blocker() or "")
+                return
             threading.Thread(target=self.inserter.execute, args=([Op("text", text)],), daemon=True).start()
 
     # --- конвейер ------------------------------------------------------------------------
@@ -323,8 +329,8 @@ class DictationController:
             target = self._live.target if self._live.committed else self.platform.get_focus_target()
         self._enqueue(("audio", audio, target))
 
-    PREVIEW_INTERVAL_S = 0.9
-    PREVIEW_MIN_AUDIO_S = 0.7
+    PREVIEW_INTERVAL_S = 0.45                 # минимум; фактически — с учётом скорости движка
+    PREVIEW_MIN_AUDIO_S = 0.5
     PREVIEW_MAX_AUDIO_S = 12.0
 
     def _preview_loop(self) -> None:
@@ -332,8 +338,11 @@ class DictationController:
         Работает только когда движок свободен — итоговое распознавание всегда в приоритете."""
         sr = self.cfg.audio.sample_rate
         last_len = 0
-        while not self._stop_event.wait(self.PREVIEW_INTERVAL_S):
-            if not self.cfg.ui.live_preview or self._mode is None or self._pending:
+        wait_s = self.PREVIEW_INTERVAL_S
+        while not self._stop_event.wait(wait_s):
+            wait_s = self.PREVIEW_INTERVAL_S
+            enabled = (self.cfg.ui.live_preview or self.cfg.ui.live_insert) and not self._slow
+            if not enabled or self._mode is None or self._pending:
                 last_len = 0
                 continue
             audio = self.audio.current_phrase()
@@ -344,7 +353,10 @@ class DictationController:
             try:
                 with self._lock:
                     prompt = self._prompt
-                text = self.recognizer.transcribe(audio[-int(self.PREVIEW_MAX_AUDIO_S * sr):], prompt)
+                t0 = time.perf_counter()
+                text = self.recognizer.transcribe(audio[-int(self.PREVIEW_MAX_AUDIO_S * sr):], prompt, fast=True)
+                # медленный компьютер — реже, быстрый — чаще (не больше ~70% времени на предпросмотр)
+                wait_s = max(self.PREVIEW_INTERVAL_S, (time.perf_counter() - t0) * 0.45)
             except Exception:
                 log.debug("Ошибка предпросмотра", exc_info=True)
                 continue
@@ -362,7 +374,7 @@ class DictationController:
             last_len = len(audio)
             if self._mode is not None and not self._pending:
                 shown = remove_fillers(text, self.cfg.text.extra_fillers) if self.cfg.text.remove_fillers else text
-                if shown:
+                if shown and self.cfg.ui.live_preview:
                     self._emit("partial", shown)
                 if self.cfg.ui.live_insert and text:
                     self._live_commit(text)
@@ -400,6 +412,24 @@ class DictationController:
                     self._pending -= 1
                 self._set_status()
 
+    def _track_speed(self, elapsed: float, dur: float) -> None:
+        """Если распознавание медленнее речи, очередь растёт бесконечно (текст через минуты).
+        Тогда отключаем предпросмотр/живой ввод (они распознают фразу повторно) и подсказываем, что делать."""
+        if dur < 1.0:
+            return
+        rtf = elapsed / dur
+        self._rtf = rtf if self._rtf is None else 0.6 * self._rtf + 0.4 * rtf
+        if not self._slow and self._rtf > 0.7 and (self.cfg.ui.live_preview or self.cfg.ui.live_insert):
+            self._slow = True
+            log.warning("Распознавание медленное (%.1f с на 1 с речи) — предпросмотр и живой ввод отключены", self._rtf)
+            self._emit("error", f"Компьютер распознаёт медленно ({self._rtf:.1f} с на 1 с речи). Живой ввод "
+                                "отключён, текст будет появляться после пауз. Быстрее: ⋯ → Диагностика и модель — "
+                                "программа подберёт модель под этот компьютер.")
+        if self._pending >= 4 and time.monotonic() - self._backlog_warned > 60:
+            self._backlog_warned = time.monotonic()
+            self._emit("error", f"Распознавание не успевает: в очереди {self._pending} фраз. Делайте паузы "
+                                "или выберите модель поменьше (⋯ → Диагностика и модель).")
+
     def _render_live(self, text: str) -> str:
         """Как будет выглядеть гипотеза в поле: те же команды и форматирование, но без изменения
         состояния форматтера. Учитываются только текст, знаки и переносы до первой клавиши/макроса."""
@@ -425,7 +455,30 @@ class DictationController:
                 self._formatter.last_char = committed[-1]
                 self._formatter.capitalize_next = committed.rstrip(" ").endswith((".", "!", "?", "\n"))
 
+    def _insert_blocker(self) -> Optional[str]:
+        """Почему текст сейчас нельзя вставить (None — можно)."""
+        if not self.platform.can_insert():
+            self._emit("permission_needed", "accessibility")
+            return ("Нет разрешения «Универсальный доступ» — macOS не даёт вставлять текст. Включите MedDictate "
+                    "в Системных настройках → Конфиденциальность → Универсальный доступ (после обновления — "
+                    "удалите и добавьте заново). Текст сохранён: кнопка ⤓.")
+        if self.platform.is_self_focused():
+            return ("Курсор не в поле для текста (активно окно MedDictate). Щёлкните в Word/МИС — "
+                    "сохранённый текст вставит кнопка ⤓.")
+        return None
+
+    def _hold(self, text: str, reason: str) -> None:
+        if not text:
+            return
+        with self._lock:
+            self._held_text = (self._held_text or "") + text
+        log.warning("Текст не вставлен (%d симв.): %s", len(text), reason.split(".")[0])
+        self._emit("held", True)
+        self._emit("error", reason)
+
     def _live_commit(self, hypothesis: str) -> None:
+        if self._insert_blocker() is not None:
+            return                                    # при живом вводе молча ждём — причину покажет итог фразы
         try:
             rendered = self._render_live(hypothesis)
         except Exception:
@@ -446,6 +499,7 @@ class DictationController:
             self.platform.ensure_focus(self._live.target)
             self.inserter.execute([Op("text", delta)])
             self._live.committed += delta
+            log.debug("Живой ввод: +%d симв. (всего %d)", len(delta), len(self._live.committed))
 
     def _process_audio(self, audio, target) -> None:
         with self._lock:
@@ -455,6 +509,7 @@ class DictationController:
             text = self.recognizer.transcribe(audio, prompt, hotwords)
         elapsed = time.perf_counter() - t0
         dur = len(audio) / self.cfg.audio.sample_rate
+        self._track_speed(elapsed, dur)
         if self.cfg.privacy.log_transcripts:
             log.info("STT %.2f с (аудио %.1f с, %s): %s", elapsed, dur, self._source, text)
         else:
@@ -493,7 +548,10 @@ class DictationController:
                             self._stop()
                     return
                 # окно сменилось: уже напечатанное не трогаем, остаток — в «задержанный» текст
-        if ops:
+        blocker = self._insert_blocker() if ops else None
+        if ops and blocker:
+            self._hold("".join(o.value for o in ops if o.kind == "text"), blocker)
+        elif ops:
             current = self.platform.get_focus_target()
             if self.cfg.insertion.guard_window_change and not self.platform.same_target(target, current):
                 held = "".join(o.value for o in ops if o.kind == "text")
@@ -504,6 +562,7 @@ class DictationController:
             else:
                 self.platform.ensure_focus(target)
                 self.inserter.execute(ops)
+                log.info("Вставлено %d симв.", sum(len(o.value) for o in ops if o.kind == "text"))
         preview = "".join(o.value for o in ops if o.kind == "text").strip()
         if preview and self.cfg.privacy.show_preview:
             self._emit("preview", preview)

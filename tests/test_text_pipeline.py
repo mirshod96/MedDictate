@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))
 
 from dictation.commands import ActionType, CommandParser, load_macros, strip_auto_punctuation  # noqa: E402
 from dictation.config import AppConfig  # noqa: E402
-from dictation.formatter import Formatter, expand_placeholders  # noqa: E402
+from dictation.formatter import Formatter, Op, expand_placeholders  # noqa: E402
 from dictation.postprocessor import PostProcessor  # noqa: E402
 from dictation.vocabulary import build_initial_prompt, load_vocabularies  # noqa: E402
 
@@ -139,6 +139,21 @@ class TestMacros(unittest.TestCase):
 
     def test_placeholders(self):
         self.assertEqual(expand_placeholders("Дата: {дата}", datetime(2026, 12, 9, 14, 5)), "Дата: 09.12.2026")
+
+
+class TestLiveAgreement(unittest.TestCase):
+    def test_stable_prefix(self):
+        from dictation.live_insert import stable_prefix
+        self.assertEqual(stable_prefix("Печень", "Печень не"), "Печень ")
+        self.assertEqual(stable_prefix("Печень не", "Печень не"), "Печень не")        # пауза — слово подтверждено
+        self.assertEqual(stable_prefix("Печень не увели", "Печень не увеличена"), "Печень не ")
+        self.assertEqual(stable_prefix("АД 130 на", "АД 130/85 мм"), "АД ")
+        self.assertEqual(stable_prefix("Печень", "Почки"), "")
+
+    def test_reconcile(self):
+        from dictation.live_insert import reconcile
+        ops = reconcile("Печень не увеличена ", [Op("text", "Печень не увеличена.")])
+        self.assertEqual([(o.kind, o.value) for o in ops], [("key", "backspace"), ("text", ".")])
 
 
 class TestMisc(unittest.TestCase):
