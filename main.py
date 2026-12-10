@@ -168,8 +168,12 @@ def main() -> int:
             from dictation.mobile.mobile_mic_server import MobileMicServer
             server = MobileMicServer(cfg.mobile, controller, cfg.base_dir)
             server.on_pairing_changed = bridge.pairing
+            server.on_tunnel_changed = bridge.pairing          # адрес туннеля готов → обновить QR
             controller.add_sink(server)
             server.start()
+            if cfg.mobile.remote_access:
+                import threading as _th
+                _th.Thread(target=server.start_remote, daemon=True).start()
         except Exception as exc:  # noqa: BLE001
             log.exception("Мост смартфона не запущен")
             bridge.error(f"Мост смартфона не запущен: {exc}")

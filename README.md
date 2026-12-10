@@ -12,7 +12,7 @@ MedDictate — локальный аналог Dragon Medical One. Это уст
 
 ## Для врача: установка и первый запуск
 
-### macOS (M1–M5, macOS 13.5 и новее)
+### macOS (M1–M5, macOS 14 Sonoma и новее)
 1. Откройте `MedDictate-1.0.0-macOS-arm64.dmg` и перетащите **MedDictate** в «Программы».
 2. Запустите приложение. Если сборка не подписана сертификатом Apple, при первом запуске сделайте
    правый клик → «Открыть» → «Открыть».
@@ -72,7 +72,7 @@ MedDictate — локальный аналог Dragon Medical One. Это уст
 Загрузите проект в репозиторий GitHub и запустите **Actions → Build → Run workflow** (или создайте тег `v1.0.0`).
 Сборка:
 - прогонит тесты;
-- соберёт `MedDictate-…-macOS-arm64.dmg` на `macos-14` (Apple Silicon);
+- соберёт `MedDictate-…-macOS-arm64.dmg` на `macos-15` (Apple Silicon), совместимый с macOS 14+;
 - соберёт два установщика Windows (обычный и `-cuda`);
 - для тега выложит файлы в Release.
 

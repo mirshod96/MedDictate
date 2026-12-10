@@ -87,7 +87,7 @@
     <button class="primary" type="submit">Подключить</button>
   </form>
   <div id="pairError"></div>
-  <p>Отсканируйте QR-код в окне «Подключение смартфона» на ПК или введите 6-значный PIN оттуда же.</p>
+  <p>Отсканируйте QR-код в окне «Подключение смартфона» на ПК (через интернет — только QR) или введите 6-значный PIN оттуда же.</p>
 </section>
 
 <div id="mainView" hidden>
@@ -199,6 +199,7 @@ const store = {
 };
 const S = {
   session: null, ws: null, retry: 0, pingTimer: null,
+  key: null, txChain: Promise.resolve(), rxChain: Promise.resolve(),
   mode: store.get('md_mode') === 'toggle' ? 'toggle' : 'ptt',
   recording: false, stopTimer: null,
   ctx: null, stream: null, node: null, sink: null, micReady: false, wakeLock: null,
@@ -258,9 +259,44 @@ function updateVU(rms) {
   $('vuBar').style.width = (S.recording || S.vu > 0.02 ? S.vu * 100 : 0).toFixed(1) + '%';
 }
 
+// --- сквозное шифрование (AES-256-GCM, ключ только из QR-кода) ----------------------------
+const AAD = new TextEncoder().encode('meddictate-v1');
+const E2E_AUDIO = 1, E2E_JSON = 2;
+function b64urlToBytes(s) {
+  s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '=';
+  return Uint8Array.from(atob(s), c => c.charCodeAt(0));
+}
+async function loadKey(b64) {
+  return crypto.subtle.importKey('raw', b64urlToBytes(b64), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+async function seal(kind, payload) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plain = new Uint8Array(1 + payload.byteLength);
+  plain[0] = kind; plain.set(new Uint8Array(payload), 1);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: AAD }, S.key, plain));
+  const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12);
+  return out.buffer;
+}
+async function unseal(buf) {
+  const d = new Uint8Array(buf);
+  const plain = new Uint8Array(await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: d.slice(0, 12), additionalData: AAD }, S.key, d.slice(12)));
+  return [plain[0], plain.slice(1)];
+}
+function isRemoteHost() { return !/^(\d{1,3}\.){3}\d{1,3}$|^localhost$/.test(location.hostname); }
+
 // --- WebSocket ---------------------------------------------------------------------------
 function wsOpen() { return S.ws && S.ws.readyState === WebSocket.OPEN; }
-function send(obj) { if (wsOpen()) S.ws.send(JSON.stringify(obj)); }
+function sendRaw(kind, payload) {
+  // шифрование асинхронное — цепочка промисов сохраняет порядок кадров (команда «старт» раньше звука)
+  if (!S.key) { if (wsOpen()) S.ws.send(kind === E2E_JSON ? new TextDecoder().decode(payload) : payload); return; }
+  const ws = S.ws;
+  S.txChain = S.txChain.then(async () => {
+    const frame = await seal(kind, payload);
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(frame);
+  }).catch(err => console.warn('encrypt', err));
+}
+function send(obj) { if (wsOpen()) sendRaw(E2E_JSON, new TextEncoder().encode(JSON.stringify(obj))); }
 
 function connect() {
   if (!S.session) { showPair(); return; }
@@ -273,8 +309,16 @@ function connect() {
     clearInterval(S.pingTimer); S.pingTimer = setInterval(() => send({ type: 'ping' }), 10000);
   };
   ws.onmessage = (e) => {
-    if (typeof e.data !== 'string') return;
-    try { handle(JSON.parse(e.data)); } catch (err) { console.warn(err); }
+    if (typeof e.data === 'string') {
+      if (S.key) return;                     // в зашифрованной сессии открытый текст игнорируем
+      try { handle(JSON.parse(e.data)); } catch (err) { console.warn(err); }
+      return;
+    }
+    if (!S.key) return;
+    S.rxChain = S.rxChain.then(async () => {
+      const [kind, payload] = await unseal(e.data);
+      if (kind === E2E_JSON) handle(JSON.parse(new TextDecoder().decode(payload)));
+    }).catch(err => console.warn('decrypt', err));
   };
   ws.onclose = (e) => {
     if (S.ws !== ws) return;
@@ -282,7 +326,7 @@ function connect() {
     if (S.recording) { S.recording = false; renderRec(); }
     setConn('offline');
     if (e.code === 4401) {
-      store.del('md_session'); S.session = null;
+      store.del('md_session'); store.del('md_key'); S.session = null; S.key = null;
       showPair('Сессия недействительна — отсканируйте QR-код или введите PIN.');
       return;
     }
@@ -299,6 +343,7 @@ function handle(msg) {
       setStatus(msg.status, msg.detail);
       renderButtons($('quick'), msg.commands, (c) => send({ type: 'cmd', id: c.id }));
       renderButtons($('macros'), msg.macros, (m) => send({ type: 'macro', id: m.id }));
+      $('conn').textContent = msg.encrypted ? '🔒 на связи' : 'на связи';
       $('macroSection').hidden = !(msg.macros && msg.macros.length);
       sourceHint(msg.source);
       if (!msg.recording && S.recording && !S.stopTimer) { S.recording = false; renderRec(); }
@@ -371,7 +416,7 @@ async function enableMic() {
 function onChunk(c) {
   updateVU(c.level);
   // кадры идут на ПК только во время записи; при перегрузке сети старые не копим
-  if (S.recording && wsOpen() && S.ws.bufferedAmount < 256 * 1024) S.ws.send(c.pcm);
+  if (S.recording && wsOpen() && S.ws.bufferedAmount < 256 * 1024) sendRaw(E2E_AUDIO, c.pcm);
 }
 
 function startRec(mode) {
@@ -398,13 +443,16 @@ async function requestWakeLock() {
 }
 
 // --- сопряжение --------------------------------------------------------------------------
-async function pair(body) {
+async function pair(body, keyB64) {
   const r = await fetch('/api/pair', {
     method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
+  if (r.status === 403) throw new Error('pin_disabled');
   if (!r.ok) throw new Error(String(r.status));
   const j = await r.json();
   S.session = j.session; store.set('md_session', j.session);
+  if (keyB64) { store.set('md_key', keyB64); S.key = await loadKey(keyB64); }
+  else { store.del('md_key'); S.key = null; }
 }
 function showPair(message) {
   $('mainView').hidden = true; $('pairView').hidden = false;
@@ -438,7 +486,12 @@ function bind() {
     const pin = $('pinInput').value.replace(/\D/g, '');
     if (pin.length !== 6) { $('pairError').textContent = 'PIN состоит из 6 цифр'; return; }
     try { await pair({ pin }); $('pinInput').value = ''; showMain(); connect(); }
-    catch (err) { $('pairError').textContent = 'Неверный или устаревший PIN'; vibrate([30, 60, 30]); }
+    catch (err) {
+      $('pairError').textContent = err.message === 'pin_disabled'
+        ? 'Через интернет вход только по QR-коду — отсканируйте его камерой телефона.'
+        : 'Неверный или устаревший PIN';
+      vibrate([30, 60, 30]);
+    }
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
@@ -453,14 +506,25 @@ function bind() {
 
 async function init() {
   bind(); setMode(S.mode);
-  const token = new URLSearchParams(location.hash.slice(1)).get('t');
-  if (location.hash) history.replaceState(null, '', location.pathname);   // токен не остаётся в истории
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const token = hash.get('t'), keyB64 = hash.get('k');
+  if (location.hash) history.replaceState(null, '', location.pathname);   // токен и ключ не остаются в истории
   S.session = store.get('md_session');
+  const storedKey = store.get('md_key');
+  if (storedKey) { try { S.key = await loadKey(storedKey); } catch (e) { S.key = null; } }
   if (token) {
-    try { await pair({ token }); }
+    try { await pair({ token }, keyB64); }
     catch (err) {
-      if (!S.session) { showPair('QR-код уже использован или устарел. Введите PIN с экрана ПК.'); return; }
+      if (!S.session) {
+        showPair(isRemoteHost() ? 'QR-код уже использован или устарел. Нажмите «Новый код» на ПК и отсканируйте снова.'
+                                : 'QR-код уже использован или устарел. Введите PIN с экрана ПК.');
+        return;
+      }
     }
+  }
+  if (isRemoteHost()) {                        // через интернет: PIN не принимается, нужен ключ из QR
+    $('pairForm').hidden = true;
+    if (S.session && !S.key) { store.del('md_session'); S.session = null; }
   }
   if (S.session) { showMain(); connect(); } else { showPair(); }
 }

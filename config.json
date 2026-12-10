@@ -91,7 +91,13 @@
     "allow_public_ips": false,
     "max_pin_attempts": 5,
     "session_ttl_hours": 12,
-    "auto_switch_source": true
+    "auto_switch_source": true,
+    "_remote_access": "подключение телефона через интернет (разные сети) — Cloudflare Tunnel со сквозным шифрованием",
+    "remote_access": false,
+    "cloudflared_path": null,
+    "_tunnel_token": "необязательно: постоянный туннель Cloudflare Zero Trust (адрес не меняется)",
+    "tunnel_token": null,
+    "tunnel_hostname": null
   },
 
   "ui": {

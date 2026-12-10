@@ -154,6 +154,10 @@ class MobileConfig:
     max_pin_attempts: int = 5
     session_ttl_hours: float = 12.0
     auto_switch_source: bool = True    # нажатие записи на телефоне переключает источник на «Смартфон»
+    remote_access: bool = False        # включать при запуске подключение через интернет (Cloudflare Tunnel)
+    cloudflared_path: Optional[str] = None   # свой путь к cloudflared (иначе скачивается автоматически)
+    tunnel_token: Optional[str] = None       # постоянный туннель Cloudflare (необязательно)
+    tunnel_hostname: Optional[str] = None    # его адрес, например dictation.myclinic.uz
 
 
 @dataclass

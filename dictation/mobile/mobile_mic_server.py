@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import ipaddress
 import json
@@ -36,6 +37,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 import numpy as np
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 
@@ -47,6 +49,40 @@ CLIENT_HTML = Path(__file__).with_name("mobile_client.html")
 MAX_AUDIO_FRAME = 64 * 1024          # байт в одном двоичном сообщении (~2 с звука)
 WS_CLOSE_UNAUTHORIZED = 4401
 WS_CLOSE_REPLACED = 4001
+_CGNAT = ipaddress.ip_network("100.64.0.0/10")   # Tailscale / мобильные VPN-сети
+E2E_AAD = b"meddictate-v1"
+E2E_AUDIO, E2E_JSON = 1, 2
+
+
+def b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def b64url_decode(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+class E2E:
+    """Сквозное шифрование кадров WebSocket (AES-256-GCM).
+
+    Ключ создаётся вместе с одноразовым QR-кодом и попадает на телефон только через камеру
+    (во фрагменте URL #k=…, который браузер не отправляет по сети). Поэтому ни Cloudflare,
+    ни кто-либо в сети не может прочитать или подделать аудио и текст.
+    Кадр: 12 байт nonce + шифротекст(1 байт типа + данные) + 16 байт тега.
+    """
+
+    def __init__(self, key: bytes):
+        self._aes = AESGCM(key)
+
+    def seal(self, kind: int, payload: bytes) -> bytes:
+        nonce = os.urandom(12)
+        return nonce + self._aes.encrypt(nonce, bytes([kind]) + payload, E2E_AAD)
+
+    def open(self, frame: bytes) -> tuple:
+        if len(frame) < 12 + 1 + 16:
+            raise ValueError("короткий кадр")
+        plain = self._aes.decrypt(frame[:12], frame[12:], E2E_AAD)
+        return plain[0], plain[1:]
 
 
 # ======================================================================================
@@ -72,7 +108,7 @@ def detect_local_ips() -> list:
     result = []
     for ip in ips:
         addr = ipaddress.ip_address(ip)
-        if addr.is_private and not addr.is_loopback and ip not in result:
+        if (addr.is_private or addr in _CGNAT) and not addr.is_loopback and ip not in result:
             result.append(ip)
     return result or ["127.0.0.1"]
 
@@ -173,7 +209,16 @@ class MobileMicServer:
         self._pair_token = ""
         self._pin = ""
         self._pin_failures = 0
-        self._sessions: dict = {}               # ключ сессии → время истечения
+        self._pair_key = b""                    # ключ сквозного шифрования для текущего QR-кода
+        self._sessions: dict = {}               # ключ сессии → (время истечения, ключ E2E | None)
+        self._ws_e2e: Optional[E2E] = None      # шифрование активного соединения
+        self.base_dir = base_dir
+        self._tunnel = None                     # CloudflaredTunnel
+        self._tunnel_server = None              # локальный HTTP-вход для туннеля (только 127.0.0.1)
+        self.tunnel_port: Optional[int] = None
+        self.tunnel_url: Optional[str] = None
+        self.tunnel_status = "выключено"
+        self.on_tunnel_changed: Optional[Callable[[], None]] = None
         self._ws = None                         # активный WebSocket телефона
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._server = None
@@ -191,7 +236,18 @@ class MobileMicServer:
 
     @property
     def pairing_url(self) -> str:
-        return f"{self.origin}/#t={self._pair_token}"
+        return self.pairing_url_for(remote=False)
+
+    def pairing_url_for(self, remote: bool) -> Optional[str]:
+        """Адрес для QR: локальная сеть или туннель через интернет. None — туннель ещё не готов."""
+        base = self.tunnel_url if remote else self.origin
+        if not base:
+            return None
+        return f"{base}/#t={self._pair_token}&k={b64url(self._pair_key)}"
+
+    @property
+    def remote_enabled(self) -> bool:
+        return self._tunnel is not None
 
     @property
     def pin(self) -> str:
@@ -209,6 +265,7 @@ class MobileMicServer:
     def rotate_pairing(self) -> None:
         with self._lock:
             self._pair_token = secrets.token_urlsafe(16)
+            self._pair_key = os.urandom(32)
             self._pin = f"{secrets.randbelow(10**6):06d}"
             self._pin_failures = 0
         if self.on_pairing_changed:
@@ -224,8 +281,10 @@ class MobileMicServer:
     def _try_pair(self, token: Optional[str], pin: Optional[str]) -> Optional[str]:
         with self._lock:
             ok = False
+            key = None
             if token:
                 ok = secrets.compare_digest(token.encode(), self._pair_token.encode())
+                key = self._pair_key if ok else None     # вход по QR → сквозное шифрование
             elif pin:
                 ok = secrets.compare_digest(pin.strip().encode(), self._pin.encode())
                 if not ok:
@@ -241,22 +300,34 @@ class MobileMicServer:
             else:
                 rotated = True
                 session = secrets.token_urlsafe(32)
-                self._sessions[session] = time.time() + self.cfg.session_ttl_hours * 3600
+                self._sessions[session] = (time.time() + self.cfg.session_ttl_hours * 3600, key)
                 self._pair_token = secrets.token_urlsafe(16)          # одноразовость
+                self._pair_key = os.urandom(32)
                 self._pin = f"{secrets.randbelow(10**6):06d}"
                 self._pin_failures = 0
         if rotated and self.on_pairing_changed:
             self.on_pairing_changed()
         return session if ok else None
 
-    def _session_valid(self, session: Optional[str]) -> bool:
+    def _session_lookup(self, session: Optional[str]) -> tuple:
+        """(действительна ли сессия, ключ E2E или None)."""
         if not session:
-            return False
+            return False, None
         with self._lock:
             now = time.time()
-            for key in [k for k, exp in self._sessions.items() if exp < now]:
-                del self._sessions[key]
-            return any(secrets.compare_digest(session.encode(), k.encode()) for k in self._sessions)
+            for k in [k for k, (exp, _key) in self._sessions.items() if exp < now]:
+                del self._sessions[k]
+            for k, (_exp, key) in self._sessions.items():
+                if secrets.compare_digest(session.encode(), k.encode()):
+                    return True, key
+        return False, None
+
+    def _session_valid(self, session: Optional[str]) -> bool:
+        return self._session_lookup(session)[0]
+
+    def _via_tunnel(self, scope: dict) -> bool:
+        server = scope.get("server") or (None, None)
+        return self.tunnel_port is not None and server[1] == self.tunnel_port
 
     def _client_allowed(self, host: Optional[str]) -> bool:
         if self.cfg.allow_public_ips:
@@ -265,7 +336,7 @@ class MobileMicServer:
             addr = ipaddress.ip_address(host or "")
         except ValueError:
             return False
-        return addr.is_private or addr.is_loopback
+        return addr.is_private or addr.is_loopback or addr in _CGNAT
 
     # --- FastAPI-приложение --------------------------------------------------------------
     def _security_headers(self) -> dict:
@@ -278,7 +349,9 @@ class MobileMicServer:
             "Content-Security-Policy": (
                 "default-src 'self'; script-src 'self' 'unsafe-inline' blob:; "
                 "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-                f"connect-src 'self' wss://{self.ip}:{self.port}; frame-ancestors 'none'"
+                f"connect-src 'self' wss://{self.ip}:{self.port}"
+                + (f" wss://{self.tunnel_url.split('://', 1)[1]}" if self.tunnel_url else "")
+                + "; frame-ancestors 'none'"
             ),
         }
 
@@ -310,6 +383,9 @@ class MobileMicServer:
                 body = await request.json()
             except Exception:
                 body = {}
+            if self._via_tunnel(request.scope) and not body.get("token"):
+                # из интернета PIN можно подбирать — там вход только по QR-коду (128-битный токен)
+                return JSONResponse({"error": "pin_disabled"}, status_code=403)
             session = self._try_pair(body.get("token"), body.get("pin"))
             if session is None:
                 await asyncio.sleep(0.8)                  # замедляем перебор
@@ -321,33 +397,57 @@ class MobileMicServer:
         async def ws_endpoint(ws: WebSocket):
             host = ws.client.host if ws.client else None
             origin = ws.headers.get("origin")
+            via_tunnel = self._via_tunnel(ws.scope)
             allowed_origins = {f"https://{ip}:{self.port}" for ip in self.ips} | {f"https://localhost:{self.port}"}
+            if self.tunnel_url:
+                allowed_origins.add(self.tunnel_url)
             if not self._client_allowed(host) or (origin and origin not in allowed_origins):
                 await ws.close(code=1008)                     # отказ на этапе рукопожатия
                 return
             await ws.accept()
             self._loop = asyncio.get_running_loop()      # цикл, в который другие потоки шлют сообщения
-            if not self._session_valid(ws.query_params.get("s")):
-                # код 4401 → страница телефона забудет ключ и попросит заново сканировать QR / ввести PIN
+            valid, key = self._session_lookup(ws.query_params.get("s"))
+            if not valid or (via_tunnel and key is None):
+                # код 4401 → страница телефона забудет ключ и попросит заново сканировать QR / ввести PIN.
+                # Через интернет допускаются только сессии со сквозным шифрованием.
                 await ws.close(code=WS_CLOSE_UNAUTHORIZED)
                 return
+            e2e = E2E(key) if key else None
+            bad_frames = 0
             old, self._ws = self._ws, ws
+            self._ws_e2e = e2e
             if old is not None:
                 try:
                     await old.close(code=WS_CLOSE_REPLACED)
                 except Exception:
                     pass
-            self._phone_changed(True, host or "")
-            await self._send(ws, self._config_message())
+            self._phone_changed(True, "через интернет" if via_tunnel else (host or ""))
+            await self._send(ws, self._config_message(), e2e)
             try:
                 while True:
                     msg = await ws.receive()
                     if msg.get("type") == "websocket.disconnect":
                         break
-                    if msg.get("bytes") is not None:
-                        self._on_audio(msg["bytes"])
-                    elif msg.get("text") is not None:
-                        await self._on_text(ws, msg["text"])
+                    data, text = msg.get("bytes"), msg.get("text")
+                    if e2e is not None:
+                        if data is None or len(data) > MAX_AUDIO_FRAME + 64:
+                            continue                          # в зашифрованной сессии открытый текст не принимаем
+                        try:
+                            kind, payload = e2e.open(data)
+                        except Exception:
+                            bad_frames += 1
+                            if bad_frames > 5:
+                                await ws.close(code=WS_CLOSE_UNAUTHORIZED)
+                                break
+                            continue
+                        if kind == E2E_AUDIO:
+                            self._on_audio(payload)
+                        elif kind == E2E_JSON:
+                            await self._on_text(ws, payload.decode("utf-8", "replace"), e2e)
+                    elif data is not None:
+                        self._on_audio(data)
+                    elif text is not None:
+                        await self._on_text(ws, text)
             except WebSocketDisconnect:
                 pass
             except Exception:
@@ -355,6 +455,7 @@ class MobileMicServer:
             finally:
                 if self._ws is ws:
                     self._ws = None
+                    self._ws_e2e = None
                     self._phone_changed(False, host or "")
 
         return app
@@ -366,14 +467,14 @@ class MobileMicServer:
         pcm = np.frombuffer(data, dtype="<i2").astype(np.int16)
         self.ctrl.feed_mobile_audio(pcm)
 
-    async def _on_text(self, ws, text: str) -> None:
+    async def _on_text(self, ws, text: str, e2e: Optional[E2E] = None) -> None:
         try:
             msg = json.loads(text)
         except json.JSONDecodeError:
             return
         kind = msg.get("type")
         if kind == "ping":
-            await self._send(ws, {"type": "pong"})
+            await self._send(ws, {"type": "pong"}, e2e)
         elif kind == "rec":
             on = msg.get("state") == "start"
             mode = "toggle" if msg.get("mode") == "toggle" else "ptt"
@@ -387,7 +488,7 @@ class MobileMicServer:
             except (TypeError, ValueError):
                 pass
         elif kind == "hello":
-            await self._send(ws, self._config_message())
+            await self._send(ws, self._config_message(), e2e)
 
     def _config_message(self) -> dict:
         snap = self.ctrl.snapshot()
@@ -400,6 +501,7 @@ class MobileMicServer:
             "recording": snap.get("recording", False),
             "commands": self.ctrl.quick_commands(),
             "macros": self.ctrl.list_macros(),
+            "encrypted": self._ws_e2e is not None,
         }
 
     def _phone_changed(self, connected: bool, host: str) -> None:
@@ -413,18 +515,23 @@ class MobileMicServer:
 
     # --- отправка на телефон (потокобезопасно) -------------------------------------------
     @staticmethod
-    async def _send(ws, msg: dict) -> None:
+    async def _send(ws, msg: dict, e2e: Optional[E2E] = None) -> None:
         try:
-            await ws.send_text(json.dumps(msg, ensure_ascii=False))
+            raw = json.dumps(msg, ensure_ascii=False)
+            if e2e is not None:
+                await ws.send_bytes(e2e.seal(E2E_JSON, raw.encode("utf-8")))
+            else:
+                await ws.send_text(raw)
         except Exception:
             pass
 
     async def _send_current(self, msg: dict) -> None:
         if self._ws is not None:
-            await self._send(self._ws, msg)
+            await self._send(self._ws, msg, self._ws_e2e)
 
     async def _close_ws(self, code: int, reason: str) -> None:
         ws, self._ws = self._ws, None
+        self._ws_e2e = None
         if ws is not None:
             try:
                 await ws.close(code=code, reason=reason)
@@ -498,7 +605,58 @@ class MobileMicServer:
         self._thread.start()
         log.info("Mobile Mic Bridge: %s (PIN показан в окне подключения)", self.origin)
 
+    # --- доступ через интернет (Cloudflare Tunnel) ----------------------------------------
+    def _make_uvicorn(self, **kw):
+        import uvicorn
+
+        class _ThreadServer(uvicorn.Server):
+            def install_signal_handlers(self) -> None:
+                pass
+
+        return _ThreadServer(uvicorn.Config(
+            self.app, log_level="warning", access_log=False, lifespan="off", log_config=None,
+            ws_max_size=MAX_AUDIO_FRAME * 2, ws_ping_interval=15, ws_ping_timeout=20, **kw))
+
+    def _on_tunnel_url(self, url: Optional[str], status: str) -> None:
+        self.tunnel_url, self.tunnel_status = url, status
+        if self.on_tunnel_changed:
+            self.on_tunnel_changed()
+
+    def start_remote(self) -> None:
+        """Включить подключение через интернет: локальный HTTP-вход 127.0.0.1 + cloudflared."""
+        if self._tunnel is not None:
+            return
+        from .tunnel import CloudflaredTunnel
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            self.tunnel_port = sock.getsockname()[1]
+        self._tunnel_server = self._make_uvicorn(host="127.0.0.1", port=self.tunnel_port)
+        if self._loop is not None and self._loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._tunnel_server.serve(), self._loop)
+        else:
+            threading.Thread(target=lambda: asyncio.run(self._tunnel_server.serve()),
+                             name="tunnel-ingress", daemon=True).start()
+        self._tunnel = CloudflaredTunnel(
+            f"http://127.0.0.1:{self.tunnel_port}", self.base_dir / "bin",
+            configured_binary=self.cfg.cloudflared_path, tunnel_token=self.cfg.tunnel_token,
+            tunnel_hostname=self.cfg.tunnel_hostname, on_url=self._on_tunnel_url)
+        self._tunnel.start()
+        log.info("Доступ через интернет включается (локальный вход 127.0.0.1:%s)", self.tunnel_port)
+
+    def stop_remote(self) -> None:
+        tunnel, self._tunnel = self._tunnel, None
+        if tunnel is not None:
+            tunnel.stop()
+        if self._tunnel_server is not None:
+            self._tunnel_server.should_exit = True
+            self._tunnel_server = None
+        if self._ws is not None and self.tunnel_url:
+            self._call_soon(self._close_ws(1001, "remote off"))
+        self.tunnel_port = None
+        self._on_tunnel_url(None, "выключено")
+
     def stop(self) -> None:
+        self.stop_remote()
         if self._server is not None:
             self._server.should_exit = True
         if self._thread is not None:

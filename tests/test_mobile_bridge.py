@@ -138,7 +138,8 @@ class TestPairing(unittest.TestCase):
         self.assertEqual(r.headers["cache-control"], "no-store")
 
     def test_token_is_one_time(self):
-        token = self.server.pairing_url.split("#t=")[1]
+        from urllib.parse import parse_qs, urlparse
+        token = parse_qs(urlparse(self.server.pairing_url).fragment)["t"][0]
         r1 = self.client.post("/api/pair", json={"token": token})
         self.assertEqual(r1.status_code, 200)
         self.assertIn("session", r1.json())
