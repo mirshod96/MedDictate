@@ -151,7 +151,7 @@ def main() -> int:
     platform.prepare_app(app, cfg.ui.hide_dock_icon)
 
     # --- мастер первого запуска: модель распознавания -----------------------------------
-    if not model_manager.is_installed(cfg):
+    if not model_manager.setup_complete(cfg):
         from dictation.ui.model_dialog import ModelDialog
         platform.bring_to_front()
         if ModelDialog(cfg, config_path, first_run=True).exec() != QDialog.DialogCode.Accepted:

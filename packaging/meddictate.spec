@@ -63,7 +63,8 @@ else:
     add_all("faster_whisper", "ctranslate2", "tokenizers", "av", "onnxruntime")
 
 # --- звук и сеть ---------------------------------------------------------------------------
-add_all("_sounddevice_data", "webrtcvad")          # PortAudio (.dll/.dylib) лежит в _sounddevice_data
+add_all("_sounddevice_data", "webrtcvad")
+add_all("vosk")                          # мгновенный движок: libvosk (.dll/.dylib) внутри пакета          # PortAudio (.dll/.dylib) лежит в _sounddevice_data
 add_metadata("huggingface_hub", "tqdm", "requests", "filelock", "packaging", "tokenizers",
              "fastapi", "starlette", "pydantic", "uvicorn", "websockets", "numpy", "regex")
 

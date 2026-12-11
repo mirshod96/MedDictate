@@ -158,8 +158,61 @@ def _alloc(data: bytes):
     return handle
 
 
+if IS_WINDOWS:
+    class _KEYBDINPUT(ctypes.Structure):
+        _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                    ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+    class _MOUSEINPUT(ctypes.Structure):
+        _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
+                    ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+    class _INPUTUNION(ctypes.Union):
+        _fields_ = [("ki", _KEYBDINPUT), ("mi", _MOUSEINPUT)]
+
+    class _INPUT(ctypes.Structure):
+        _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
+
+    _user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
+    _user32.SendInput.restype = wintypes.UINT
+
+_INPUT_KEYBOARD, _KEYEVENTF_KEYUP, _KEYEVENTF_UNICODE = 1, 0x0002, 0x0004
+_VK_BACK = 0x08
+
+
+def _send_inputs(events: list) -> None:
+    """events: [(vk, scan, flags)] → один вызов SendInput на пачку (мгновенно, без буфера обмена)."""
+    for i in range(0, len(events), 80):
+        chunk = events[i:i + 80]
+        arr = (_INPUT * len(chunk))()
+        for j, (vk, scan, flags) in enumerate(chunk):
+            arr[j].type = _INPUT_KEYBOARD
+            arr[j].u.ki = _KEYBDINPUT(vk, scan, flags, 0, 0)
+        _user32.SendInput(len(chunk), arr, ctypes.sizeof(_INPUT))
+        if i + 80 < len(events):
+            time.sleep(0.003)
+
+
 class WindowsPlatform(KeyboardLibPlatform):
     name = "windows"
+
+    def type_draft(self, text: str, cfg) -> None:
+        lines = text.split("\n")
+        for idx, line in enumerate(lines):
+            events = []
+            data = line.encode("utf-16-le")
+            for k in range(0, len(data), 2):
+                unit = int.from_bytes(data[k:k + 2], "little")
+                events += [(0, unit, _KEYEVENTF_UNICODE), (0, unit, _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP)]
+            if events:
+                _send_inputs(events)
+            if idx < len(lines) - 1:
+                self.send_key(cfg.newline_key or "enter")
+                time.sleep(0.01)
+
+    def send_backspaces(self, n: int) -> None:
+        if n > 0:
+            _send_inputs([(_VK_BACK, 0, 0), (_VK_BACK, 0, _KEYEVENTF_KEYUP)] * n)
 
     def get_focus_target(self) -> Optional[int]:
         # только дескриптор: заголовок окна не читаем — там бывает ФИО пациента

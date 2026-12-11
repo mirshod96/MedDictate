@@ -22,7 +22,7 @@ class TestRecommend(unittest.TestCase):
     def test_weak_office_pc_gets_small_and_warning(self):
         r = d.recommend(info(threads=4, ram_gb=8, gflops=40), "faster-whisper", FW)
         self.assertEqual(r.title, "Small")
-        self.assertTrue(any("медленный" in w for w in r.warnings))
+        self.assertEqual(r.mode, "instant")
 
     def test_mid_pc_gets_small(self):
         r = d.recommend(info(threads=4, ram_gb=8, gflops=110), "faster-whisper", FW)
@@ -32,6 +32,7 @@ class TestRecommend(unittest.TestCase):
     def test_strong_cpu_gets_turbo(self):
         r = d.recommend(info(threads=16, ram_gb=32, gflops=400), "faster-whisper", FW)
         self.assertEqual(r.title, "Large-v3 Turbo")
+        self.assertEqual(r.mode, "hybrid")
 
     def test_low_ram_avoids_big_models(self):
         r = d.recommend(info(threads=16, ram_gb=3, gflops=600), "faster-whisper", FW)
@@ -46,6 +47,7 @@ class TestRecommend(unittest.TestCase):
         r = d.recommend(info(nvidia_present=True, cuda_usable=True, gpu_name="RTX 3060", gpu_vram_gb=12),
                         "faster-whisper", FW)
         self.assertEqual(r.title, "Large-v3")
+        self.assertEqual(r.mode, "hybrid")
         r4 = d.recommend(info(nvidia_present=True, cuda_usable=True, gpu_name="GTX 1650", gpu_vram_gb=4),
                          "faster-whisper", FW)
         self.assertEqual(r4.title, "Large-v3 Turbo")

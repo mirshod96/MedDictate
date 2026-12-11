@@ -56,6 +56,16 @@ class PlatformAPI:
         """name — логическое имя (delete_word, undo, enter, shift+enter) или сочетание клавиш."""
         raise NotImplementedError
 
+    def type_draft(self, text: str, cfg) -> None:
+        """Мгновенный ввод: короткие куски текста по ходу речи — без буфера обмена."""
+        self.type_text(text, cfg)
+
+    def send_backspaces(self, n: int) -> None:
+        import time
+        for _ in range(n):
+            self.send_key("backspace")
+            time.sleep(0.004)
+
     # --- горячие клавиши -----------------------------------------------------------------
     def create_hotkeys(self, cfg, *, on_ptt_down: Callable, on_ptt_up: Callable,
                        on_toggle: Callable, on_pause: Callable):

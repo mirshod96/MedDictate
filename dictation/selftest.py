@@ -78,6 +78,19 @@ def run_self_test(out_path=None) -> int:
     _check(results, "text_pipeline", text_pipeline)
 
     _check(results, "audio_libs", _import("numpy", "sounddevice", "webrtcvad"))
+
+    def instant_engine():
+        import vosk
+        from .numbers import normalize_numbers
+        vosk.SetLogLevel(-1)
+        lib = getattr(vosk, "_c", None)                  # нативная libvosk загрузилась
+        if lib is None:
+            raise RuntimeError("libvosk не загружена")
+        out = normalize_numbers("ад сто двадцать на восемьдесят")
+        if out != "ад 120 на 80":
+            raise AssertionError(out)
+        return "vosk ок, числа ок"
+    _check(results, "instant_engine", instant_engine)
     _check(results, "qt", _import("PyQt6.QtCore", "PyQt6.QtGui", "PyQt6.QtWidgets"))
     _check(results, "mobile_libs", _import("fastapi", "uvicorn", "websockets", "cryptography", "qrcode", "PIL"))
     _check(results, "model_download", _import("huggingface_hub"))

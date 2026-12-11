@@ -51,6 +51,7 @@ class Recommendation:
     summary: str                   # одна строка для пользователя
     details: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
+    mode: str = "instant"          # instant | hybrid | accurate — см. controller
 
 
 # ---------------------------------------------------------------------------------------------
@@ -185,6 +186,7 @@ def collect(cfg=None, benchmark: bool = True) -> SystemInfo:
 # что Large-v3 Turbo на современном 8-ядерном ноутбуке (~250–400 ГФЛОПС в тесте) даёт ≈0.3.
 _CPU_K = {"Large-v3 Turbo": 100.0, "Large-v3": 260.0, "Medium": 80.0, "Small": 28.0}
 _RAM_NEED_GB = {"Large-v3 Turbo": 4.0, "Large-v3": 6.0, "Medium": 4.0, "Small": 2.5}
+_HYBRID_RTF = 0.3                  # Whisper на процессоре может уточнять фразы без отставания
 _GOOD_RTF = 0.5                    # успевает с запасом: текст появляется почти сразу после паузы
 
 
@@ -214,14 +216,14 @@ def recommend(info: SystemInfo, backend: str, catalog: list) -> Recommendation:
         m = by_title.get(pick) or catalog[0]
         details = [f"Apple Silicon, общая память {info.ram_gb:.0f} ГБ — распознавание на графическом ядре (Metal)."]
         return Recommendation(m.repo, m.title, rtf, f"{m.title}: ≈{rtf:.2f} с на 1 с речи — {speed_words(rtf)}",
-                              details, warn)
+                              details, warn, "hybrid")
 
     if info.cuda_usable:
         vram = info.gpu_vram_gb
         pick, rtf = ("Large-v3", 0.08) if vram >= 6 else ("Large-v3 Turbo", 0.06)
         m = by_title.get(pick) or catalog[0]
         return Recommendation(m.repo, m.title, rtf, f"{m.title}: ≈{rtf:.2f} с на 1 с речи — {speed_words(rtf)}",
-                              [f"Видеокарта {info.gpu_name} ({vram:.0f} ГБ) — распознавание на GPU."], warn)
+                              [f"Видеокарта {info.gpu_name} ({vram:.0f} ГБ) — распознавание на GPU."], warn, "hybrid")
 
     if info.nvidia_present:
         warn.append(f"Найдена видеокарта {info.gpu_name}, но в этой сборке нет библиотек CUDA. Установите "
@@ -239,13 +241,16 @@ def recommend(info: SystemInfo, backend: str, catalog: list) -> Recommendation:
     if best is None:
         title = "Small" if "Small" in by_title else catalog[-1].title
         best = (title, _CPU_K.get(title, 28.0) / gflops)
-        warn.append("Компьютер медленный для распознавания речи: даже самая быстрая модель будет давать "
-                    "задержку. Делайте короткие паузы между фразами; лучше — компьютер с видеокартой NVIDIA.")
     title, rtf = best
     m = by_title[title]
     details = [f"Распознавание на процессоре ({info.threads} потоков, тест {info.gflops:.0f} ГФЛОПС)."]
+    # Whisper на процессоре конкурирует с мгновенным движком: уточнение — только с большим запасом
+    mode = "hybrid" if rtf <= _HYBRID_RTF and info.threads >= 8 else "instant"
+    if mode == "instant":
+        details.append("Whisper на этом компьютере не успевает за речью — включён мгновенный ввод (Vosk): "
+                       "слова появляются прямо во время речи.")
     return Recommendation(m.repo, m.title, rtf, f"{m.title}: ≈{rtf:.2f} с на 1 с речи — {speed_words(rtf)}",
-                          details, warn)
+                          details, warn, mode)
 
 
 def estimate_rtf(info: SystemInfo, backend: str, title: str) -> Optional[float]:

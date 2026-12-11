@@ -123,3 +123,21 @@ def activate_model(config_path: Path, cfg: AppConfig, info: ModelInfo) -> None:
     stt["mlx_model" if cfg.stt.resolved_backend() == "mlx" else "model"] = rel
     stt["offline_mode"] = True
     config_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def set_mode(config_path: Path, mode: str) -> None:
+    """Режим ввода (instant | hybrid | accurate) — в config.json пользователя."""
+    raw = json.loads(config_path.read_text(encoding="utf-8"))
+    raw.setdefault("stt", {})["mode"] = mode
+    config_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def setup_complete(cfg: AppConfig) -> bool:
+    """Всё нужное для выбранного режима уже скачано (иначе — мастер первого запуска)."""
+    from .stt_vosk import is_vosk_installed
+    mode = cfg.stt.mode
+    if mode not in ("instant", "hybrid", "accurate"):
+        return False
+    if mode in ("instant", "hybrid") and not is_vosk_installed(cfg):
+        return False
+    return mode == "instant" or is_installed(cfg)

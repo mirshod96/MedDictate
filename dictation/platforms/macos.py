@@ -227,6 +227,32 @@ class MacPlatform(PlatformAPI):
             if idx < len(lines) - 1:
                 self.send_key("enter")
 
+    def type_draft(self, text: str, cfg) -> None:
+        """Как type_text, но без модификаторов: врач может держать Option (Option+Space),
+        а события с флагом Option приложения поняли бы как сочетания клавиш."""
+        lines = text.split("\n")
+        for idx, line in enumerate(lines):
+            for i in range(0, len(line), 16):
+                chunk = line[i:i + 16]
+                n = len(chunk.encode("utf-16-le")) // 2
+                for down in (True, False):
+                    ev = Quartz.CGEventCreateKeyboardEvent(None, 0, down)
+                    Quartz.CGEventSetFlags(ev, 0)
+                    Quartz.CGEventKeyboardSetUnicodeString(ev, n, chunk)
+                    Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+                time.sleep(0.002)
+            if idx < len(lines) - 1:
+                self.send_key(cfg.newline_key or "enter")
+
+    def send_backspaces(self, n: int) -> None:
+        _flags, code = parse_combo(KEYMAP.get("backspace", "backspace"))
+        for _ in range(n):
+            for down in (True, False):
+                ev = Quartz.CGEventCreateKeyboardEvent(None, code, down)
+                Quartz.CGEventSetFlags(ev, 0)
+                Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+            time.sleep(0.002)
+
     @staticmethod
     def _snapshot(pb) -> list:
         """Полная копия буфера (все элементы и типы: текст, RTF, картинки)."""

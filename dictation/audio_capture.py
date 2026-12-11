@@ -123,6 +123,10 @@ class AudioCapture:
         self.cfg = cfg
         self.on_segment = on_segment
         self.on_level = on_level
+        # мгновенный движок: каждый кадр (до VAD), начало записи, конец записи — в потоке обработки звука
+        self.on_frame: Optional[Callable[[np.ndarray], None]] = None
+        self.on_reset: Optional[Callable[[], None]] = None
+        self.on_flush: Optional[Callable[[], None]] = None
         self.source = cfg.source if cfg.source in ("local", "mobile") else "local"
         self.segmenter = VadSegmenter(cfg)
         self._q: queue.Queue = queue.Queue(maxsize=4000)
@@ -233,6 +237,13 @@ class AudioCapture:
         except Exception:
             log.exception("Ошибка в обработчике аудиосегмента")
 
+    def _hook(self, fn, *args) -> None:
+        if fn is not None:
+            try:
+                fn(*args)
+            except Exception:
+                log.exception("Ошибка мгновенного распознавания")
+
     def _level(self, value: float) -> None:
         if self.on_level is not None:
             try:
@@ -251,12 +262,14 @@ class AudioCapture:
             if item is _RESET:
                 self.segmenter.reset()
                 buf = np.zeros(0, dtype=np.int16)
+                self._hook(self.on_reset)
                 continue
             if item is _FLUSH:
                 segment = self.segmenter.flush()
                 buf = np.zeros(0, dtype=np.int16)
                 if segment is not None:
                     self._emit(segment)
+                self._hook(self.on_flush)
                 self._level(0.0)
                 if not self._active and self.source == "local" and not self.cfg.keep_stream_open:
                     self.close()
@@ -270,6 +283,8 @@ class AudioCapture:
                 if count >= self.LEVEL_EVERY_FRAMES:
                     self._level(level_from_rms(peak))
                     peak, count = 0.0, 0
+                if self.on_frame is not None:
+                    self._hook(self.on_frame, frame)
                 segment = self.segmenter.push(frame)
                 if segment is not None:
                     self._emit(segment)

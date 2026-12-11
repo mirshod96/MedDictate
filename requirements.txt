@@ -9,6 +9,8 @@ PyQt6>=6.5
 mlx-whisper>=0.4.2 ; sys_platform == "darwin" and platform_machine == "arm64"     # Apple Silicon (MLX + Metal)
 faster-whisper>=1.1.0 ; sys_platform != "darwin" or platform_machine != "arm64"   # Windows / Linux / Intel Mac
 
+vosk>=0.3.45                       # мгновенный ввод: слова во время речи на любом компьютере
+
 # ---------- ввод и системная интеграция ----------
 keyboard>=0.13.5 ; sys_platform == "win32"
 pynput>=1.7.7 ; sys_platform == "darwin"

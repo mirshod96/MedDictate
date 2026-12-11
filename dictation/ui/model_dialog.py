@@ -12,13 +12,26 @@ from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton,
                              QRadioButton, QVBoxLayout)
 
-from .. import APP_NAME, diagnostics, model_manager
+from .. import APP_NAME, diagnostics, model_manager, stt_vosk
 from ..config import AppConfig
+
+
+MODES = [
+    ("instant", "⚡ Мгновенно",
+     "Слова появляются в поле прямо во время речи. Работает на любом компьютере, даже слабом "
+     "(движок Vosk, {vosk} МБ). Точность ниже, чем у Whisper: проверяйте редкие термины."),
+    ("hybrid", "⚡✓ Мгновенно + исправление",
+     "Слова появляются сразу, а через 1–2 с после паузы Whisper уточняет фразу. "
+     "Нужен быстрый компьютер (видеокарта NVIDIA, Mac M1+ или мощный процессор)."),
+    ("accurate", "✓ Только точно",
+     "Только Whisper: самый точный текст, но он появляется после паузы. На слабом компьютере — с задержкой."),
+]
 
 
 class _Signals(QObject):
     finished = pyqtSignal(str)       # "" — успех, иначе текст ошибки
     diagnosed = pyqtSignal(object, object)   # (SystemInfo, Recommendation)
+    vosk_progress = pyqtSignal(int, int)
 
 
 class ModelDialog(QDialog):
@@ -31,6 +44,8 @@ class ModelDialog(QDialog):
         self._signals = _Signals()
         self._signals.finished.connect(self._on_finished)
         self._signals.diagnosed.connect(self._on_diagnosed)
+        self._signals.vosk_progress.connect(self._on_vosk_progress)
+        self._plan: list = []
         self.first_run = first_run
         self.setWindowTitle(f"{APP_NAME} — диагностика и модель распознавания")
         self.setMinimumWidth(560)
@@ -66,6 +81,30 @@ class ModelDialog(QDialog):
             dl.addWidget(w)
         lay.addWidget(self.diag)
 
+        # --- режим ввода --------------------------------------------------------------------
+        hdr = QLabel("<b>Как вводить текст</b>")
+        hdr.setStyleSheet("margin-top: 6px;")
+        lay.addWidget(hdr)
+        self.mode_group = QButtonGroup(self)
+        self.mode_radios = {}
+        vosk_mb = stt_vosk.vosk_info(cfg).size_mb
+        for i, (key, title, note_text) in enumerate(MODES):
+            rb = QRadioButton(title)
+            note = QLabel(note_text.format(vosk=vosk_mb))
+            note.setWordWrap(True)
+            note.setStyleSheet("color: gray; margin-left: 24px;")
+            self.mode_group.addButton(rb, i)
+            self.mode_radios[key] = rb
+            lay.addWidget(rb)
+            lay.addWidget(note)
+        if cfg.stt.mode in self.mode_radios:
+            self.mode_radios[cfg.stt.mode].setChecked(True)
+        self.recommended_mode = None
+        self.mode_group.idToggled.connect(lambda *_: self._update_buttons())
+
+        self.whisper_hdr = QLabel("<b>Модель Whisper</b> (для исправления и точного режима)")
+        self.whisper_hdr.setStyleSheet("margin-top: 6px;")
+        lay.addWidget(self.whisper_hdr)
         self.group = QButtonGroup(self)
         self.installed = {m.repo for m in model_manager.installed_models(cfg)}
         current = model_manager.configured_model_ref(cfg)
@@ -154,47 +193,112 @@ class ModelDialog(QDialog):
         self.diag_reco.setText(f"<b>Рекомендация:</b> {reco.summary}<br>"
                                + "<br>".join(reco.details))
         self.diag_warn.setText("<br>".join("⚠ " + w for w in reco.warnings))
-        self.diag_warn.setVisible(bool(reco.warnings))
         self.recommended = next((i for i, m in enumerate(self.models) if m.repo == reco.repo), None)
         self._label_radios(info)
         if self.recommended is not None and (self.first_run or self.group.checkedButton() is None):
             self.radios[self.recommended].setChecked(True)
+        self.recommended_mode = reco.mode
+        for key, (_k, title, _n) in zip(self.mode_radios, MODES):
+            rb = self.mode_radios[key]
+            rb.setText(("★ " + title + "  (рекомендуется)") if key == reco.mode else title)
+            f = rb.font()
+            f.setBold(key == reco.mode)
+            rb.setFont(f)
+        if self.first_run or self.cfg.stt.mode not in self.mode_radios:
+            self.mode_radios[reco.mode].setChecked(True)
+        mode_title = next(t for k, t, _ in MODES if k == reco.mode)
+        self.diag_reco.setText(f"<b>Рекомендация:</b> режим «{mode_title}»"
+                               + ("" if reco.mode == "instant" else f", модель {reco.summary}")
+                               + "<br>" + "<br>".join(reco.details))
         self._update_buttons()
+        QTimer.singleShot(0, self._fit)
+        QTimer.singleShot(150, self._fit)
 
     def selected(self) -> model_manager.ModelInfo:
         return self.models[max(self.group.checkedId(), 0)]
 
+    def _fit(self) -> None:
+        """Подогнать высоту окна под содержимое (панель диагностики и список моделей меняются)."""
+        self.diag_warn.setVisible(bool(self.diag_warn.text()))
+        self.layout().activate()
+        lay = self.diag.layout()
+        if lay.hasHeightForWidth() and self.diag.width() > 100:
+            self.diag.setMinimumHeight(lay.heightForWidth(self.diag.width()))
+        self.resize(self.width(), self.sizeHint().height())
+
+    def selected_mode(self):
+        for key, rb in self.mode_radios.items():
+            if rb.isChecked():
+                return key
+        return None
+
+    def _needs(self) -> list:
+        mode = self.selected_mode()
+        plan = []
+        if mode in ("instant", "hybrid") and not stt_vosk.is_vosk_installed(self.cfg):
+            plan.append("vosk")
+        if mode in ("hybrid", "accurate") and self.group.checkedButton() is not None:
+            m = self.selected()
+            if not model_manager.is_model_dir(model_manager.model_path(self.cfg, m)):
+                plan.append(m)
+        return plan
+
     def _update_buttons(self) -> None:
-        if self.group.checkedButton() is None:
+        mode = self.selected_mode()
+        whisper_on = mode in ("hybrid", "accurate")
+        for w in (*self.radios, *self.notes, self.whisper_hdr):
+            w.setVisible(whisper_on)
+            w.setEnabled(self._downloading is None)
+        self._fit()
+        ready = mode is not None and (not whisper_on or self.group.checkedButton() is not None)
+        self.ok_btn.setEnabled(ready and self._downloading is None)
+        if not ready:
             self.ok_btn.setText("Скачать и использовать")
-            self.ok_btn.setEnabled(False)                 # ждём результат диагностики
             return
-        self.ok_btn.setEnabled(self._downloading is None)
-        m = self.selected()
-        have = model_manager.is_model_dir(model_manager.model_path(self.cfg, m))
-        self.ok_btn.setText("Использовать" if have else "Скачать и использовать")
+        self.ok_btn.setText("Скачать и использовать" if self._needs() else "Использовать")
 
     def _on_ok(self) -> None:
-        m = self.selected()
-        if model_manager.is_model_dir(model_manager.model_path(self.cfg, m)):
-            model_manager.activate_model(self.config_path, self.cfg, m)
-            self.accept()
-            return
-        self._downloading = m
-        for b in self.group.buttons():
+        self._plan = self._needs()
+        for b in (*self.group.buttons(), *self.mode_group.buttons()):
             b.setEnabled(False)
+        self._next_step()
+
+    def _next_step(self) -> None:
+        if not self._plan:
+            self._finish()
+            return
+        step = self._plan.pop(0)
+        self._downloading = step
         self.ok_btn.setEnabled(False)
         self.progress.setVisible(True)
         self.progress.setRange(0, 1000)
         self._speed_samples = []
-        self.status.setText(f"Загрузка {m.repo}… Нужна только один раз; при обрыве загрузка продолжится "
+        if step == "vosk":
+            info = stt_vosk.vosk_info(self.cfg)
+            self.status.setText(f"Загрузка мгновенного движка ({info.size_mb} МБ)… нужна только один раз.")
+            self.progress.setFormat("подключение…")
+            stt_vosk.download_vosk(self.cfg, on_progress=self._signals.vosk_progress.emit,
+                                   on_done=lambda err: self._signals.finished.emit(err or ""))
+            return
+        self.status.setText(f"Загрузка {step.repo}… Нужна только один раз; при обрыве загрузка продолжится "
                             "с места остановки.")
-        model_manager.download(self.cfg, m, lambda err: self._signals.finished.emit(err or ""))
+        model_manager.download(self.cfg, step, lambda err: self._signals.finished.emit(err or ""))
         self._timer.start(500)
+
+    def _on_vosk_progress(self, done: int, total: int) -> None:
+        self.progress.setValue(int(min(done / max(total, 1), 0.99) * 1000))
+        self.progress.setFormat(f"{done / 1e6:.0f} из {total / 1e6:.0f} МБ")
+
+    def _finish(self) -> None:
+        mode = self.selected_mode()
+        if mode in ("hybrid", "accurate"):
+            model_manager.activate_model(self.config_path, self.cfg, self.selected())
+        model_manager.set_mode(self.config_path, mode)
+        self.accept()
 
     def _tick(self) -> None:
         m = self._downloading
-        if m is None:
+        if m is None or m == "vosk":
             return
         done = model_manager.dir_size(model_manager.model_path(self.cfg, m)) / 1e9
         frac = min(done / m.size_gb, 0.99) if m.size_gb else 0
@@ -214,19 +318,20 @@ class ModelDialog(QDialog):
 
     def _on_finished(self, error: str) -> None:
         self._timer.stop()
-        m, self._downloading = self._downloading, None
+        step, self._downloading = self._downloading, None
         if error:
+            where = (stt_vosk.vosk_info(self.cfg).url if step == "vosk" else step.repo)
             self.status.setText(f"<span style='color:#c62828'>Не удалось скачать модель: {error}</span><br>"
-                                "Проверьте интернет и повторите. Можно скопировать папку модели вручную в "
-                                f"{model_manager.models_root(self.cfg)}.")
-            for b in self.group.buttons():
+                                f"Проверьте интернет и повторите. Источник: {where}. Можно распаковать модель "
+                                f"вручную в {model_manager.models_root(self.cfg)}.")
+            self._plan = []
+            for b in self.mode_group.buttons():
                 b.setEnabled(True)
-            self.ok_btn.setEnabled(True)
+            self._update_buttons()
             return
         self.progress.setValue(1000)
-        model_manager.activate_model(self.config_path, self.cfg, m)
-        self.status.setText("Модель загружена. Приложение теперь работает без интернета.")
-        self.accept()
+        self.status.setText("Загружено. Приложение работает без интернета.")
+        self._next_step()
 
     def reject(self) -> None:
         if self._downloading is not None:
