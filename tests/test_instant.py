@@ -136,8 +136,48 @@ class TestNumbers(unittest.TestCase):
                           ("температура тридцать шесть и шесть", "температура 36,6"),
                           ("ноль целых пять десятых", "0,5"), ("одна таблетка", "одна таблетка"),
                           ("двадцать одна таблетка", "21 таблетка"), ("две тысячи двадцать шесть", "2026"),
-                          ("yuz yigirma besh", "125"), ("пульс семьдесят два", "пульс 72")]:
+                          ("yuz yigirma besh", "125"), ("пульс семьдесят два", "пульс 72"),
+                          # дроби — и словами (Vosk), и цифрами (Whisper)
+                          ("пять целых две", "5,2"), ("5 целых 2", "5,2"), ("5 целых две", "5,2"),
+                          ("пять целых и две", "5,2"), ("пять целых двух десятых", "5,2"),
+                          ("ноль целых пять сотых", "0,05"), ("тридцать семь и две десятых", "37,2"),
+                          ("36 и 6", "36,6"), ("пять запятая два", "5,2"), ("пять и две", "5 и 2"),
+                          ("две целых пять десятых процента", "2,5 процента"),
+                          ("пять целых двадцать пять сотых", "5,25")]:
             self.assertEqual(normalize_numbers(src), want)
+
+
+class TestCorrections(unittest.TestCase):
+    def test_saved_corrections_apply_without_restart(self):
+        import os
+        from dictation import paths
+        with tempfile.TemporaryDirectory() as d:
+            old = os.environ.get("MEDDICTATE_HOME")
+            os.environ["MEDDICTATE_HOME"] = d
+            try:
+                cfg_path = paths.ensure_user_files()
+                cfg = AppConfig.load(cfg_path)
+                cfg.stt.mode = "instant"
+                cfg.audio.source = "mobile"
+                cfg.mobile.enabled = False
+                f = Field()
+                ctrl = DictationController(cfg, f)
+                ctrl.vosk = FakeVosk("")
+                ctrl.recognizer = FakeWhisper()
+                ctrl.start()
+                self.assertTrue(wait_for(lambda: ctrl.snapshot()["status"] == "ready"))
+                from dictation.vocabulary import load_corrections, save_corrections
+                save_corrections(cfg, {"Гипер тензия": "гипертензия", "": "x"})
+                self.assertEqual(load_corrections(cfg), {"гипер тензия": "гипертензия"})
+                ctrl.load_profile(ctrl.snapshot()["profile"])
+                ctrl._draft_q.put(("final", 1, "артериальная гипер тензия"))
+                self.assertTrue(wait_for(lambda: f.text == "Артериальная гипертензия"), f.text)
+                ctrl.shutdown()
+            finally:
+                if old is None:
+                    os.environ.pop("MEDDICTATE_HOME", None)
+                else:
+                    os.environ["MEDDICTATE_HOME"] = old
 
 
 class TestLedger(unittest.TestCase):

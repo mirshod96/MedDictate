@@ -52,6 +52,7 @@ class Recommendation:
     details: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
     mode: str = "instant"          # instant | hybrid | accurate — см. controller
+    vosk_large: bool = False       # хватает памяти для большой (точной) модели Vosk
 
 
 # ---------------------------------------------------------------------------------------------
@@ -200,7 +201,16 @@ def speed_words(rtf: float) -> str:
     return "заметная задержка — компьютер не успевает за речью"
 
 
+LARGE_VOSK_RAM_GB = 15.0
+
+
 def recommend(info: SystemInfo, backend: str, catalog: list) -> Recommendation:
+    reco = _recommend(info, backend, catalog)
+    reco.vosk_large = info.ram_gb >= LARGE_VOSK_RAM_GB and (info.free_disk_gb == 0 or info.free_disk_gb > 5)
+    return reco
+
+
+def _recommend(info: SystemInfo, backend: str, catalog: list) -> Recommendation:
     by_title = {m.title: m for m in catalog}
     warn = []
     if info.free_disk_gb and info.free_disk_gb < 3:

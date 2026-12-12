@@ -22,6 +22,7 @@ import logging
 import queue
 import threading
 import time
+from collections import deque
 from enum import Enum
 from typing import Optional
 
@@ -38,7 +39,7 @@ from .postprocessor import PostProcessor
 from .stt_engine import create_recognizer
 from .stt_vosk import VoskStream, is_vosk_installed, vosk_dir
 from .text_inserter import TextInserter
-from .vocabulary import build_initial_prompt, load_vocabularies
+from .vocabulary import build_initial_prompt, corrections_path, load_vocabularies
 
 log = logging.getLogger(__name__)
 
@@ -83,6 +84,8 @@ class DictationController:
         self._slow = False                      # компьютер не успевает — предпросмотр и живой ввод выключены
         self._backlog_warned = 0.0
 
+        self.recent_texts: deque = deque(maxlen=15)
+
         # --- мгновенный ввод (Vosk) ---
         self.mode = resolve_mode(cfg)
         self.vosk: Optional[VoskStream] = None
@@ -121,6 +124,8 @@ class DictationController:
         self._sinks.append(sink)
 
     def _emit(self, name: str, *args) -> None:
+        if name == "preview" and args and args[0] and hasattr(self, "recent_texts"):
+            self.recent_texts.append(args[0])         # для окна «Мои исправления»
         for sink in list(self._sinks):
             fn = getattr(sink, name, None)
             if fn is None:
@@ -202,7 +207,8 @@ class DictationController:
     # --- профили -------------------------------------------------------------------------
     def load_profile(self, name: str) -> None:
         prof = self.cfg.profiles[name]
-        vocab = load_vocabularies(self.cfg.resolve(p) for p in prof.vocabularies)
+        mine = corrections_path(self.cfg)
+        vocab = load_vocabularies([*(self.cfg.resolve(p) for p in prof.vocabularies), *([mine] if mine.exists() else [])])
         macros = load_macros(self.cfg.resolve(p) for p in prof.macros)
         tcfg = self.cfg.text
         corrector = None
@@ -576,6 +582,7 @@ class DictationController:
         t0 = time.perf_counter()
         with self._stt_lock:
             text = self.recognizer.transcribe(audio, prompt, hotwords)
+        text = normalize_numbers(text)                # «5 целых 2» → «5,2»
         elapsed = time.perf_counter() - t0
         dur = len(audio) / self.cfg.audio.sample_rate
         self._track_speed(elapsed, dur)

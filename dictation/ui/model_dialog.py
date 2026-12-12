@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QFont
-from PyQt6.QtWidgets import (QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton,
+from PyQt6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton,
                              QRadioButton, QVBoxLayout)
 
 from .. import APP_NAME, diagnostics, model_manager, stt_vosk
@@ -97,6 +97,16 @@ class ModelDialog(QDialog):
             self.mode_radios[key] = rb
             lay.addWidget(rb)
             lay.addWidget(note)
+            if key == "instant":
+                big = stt_vosk.VOSK_LARGE.get(stt_vosk.lang_of(cfg))
+                self.large_cb = QCheckBox(
+                    f"Большая модель — ошибок примерно в 2 раза меньше ({big.size_mb / 1000:.1f} ГБ, "
+                    "нужно 16 ГБ оперативной памяти)" if big else "")
+                self.large_cb.setStyleSheet("margin-left: 24px;")
+                self.large_cb.setChecked(bool(cfg.stt.vosk_large))
+                self.large_cb.setVisible(big is not None)
+                self.large_cb.toggled.connect(lambda *_: self._update_buttons())
+                lay.addWidget(self.large_cb)
         if cfg.stt.mode in self.mode_radios:
             self.mode_radios[cfg.stt.mode].setChecked(True)
         self.recommended_mode = None
@@ -206,6 +216,9 @@ class ModelDialog(QDialog):
             rb.setFont(f)
         if self.first_run or self.cfg.stt.mode not in self.mode_radios:
             self.mode_radios[reco.mode].setChecked(True)
+            self.large_cb.setChecked(reco.vosk_large)
+        if not reco.vosk_large and info.ram_gb:
+            self.large_cb.setText(self.large_cb.text() + f" — на этом компьютере {info.ram_gb:.0f} ГБ, не рекомендуется")
         mode_title = next(t for k, t, _ in MODES if k == reco.mode)
         self.diag_reco.setText(f"<b>Рекомендация:</b> режим «{mode_title}»"
                                + ("" if reco.mode == "instant" else f", модель {reco.summary}")
@@ -235,7 +248,7 @@ class ModelDialog(QDialog):
     def _needs(self) -> list:
         mode = self.selected_mode()
         plan = []
-        if mode in ("instant", "hybrid") and not stt_vosk.is_vosk_installed(self.cfg):
+        if mode in ("instant", "hybrid") and not stt_vosk.is_vosk_dir(self._vosk_target()):
             plan.append("vosk")
         if mode in ("hybrid", "accurate") and self.group.checkedButton() is not None:
             m = self.selected()
@@ -243,8 +256,22 @@ class ModelDialog(QDialog):
                 plan.append(m)
         return plan
 
+    def _vosk_large(self) -> bool:
+        return (not self.large_cb.isHidden()) and self.large_cb.isChecked() if hasattr(self, "large_cb") else False
+
+    def _vosk_cfg(self):
+        import copy
+        c = copy.deepcopy(self.cfg)
+        c.stt.vosk_large = self._vosk_large()
+        return c
+
+    def _vosk_target(self):
+        return stt_vosk.vosk_dir(self._vosk_cfg())
+
     def _update_buttons(self) -> None:
         mode = self.selected_mode()
+        if hasattr(self, "large_cb"):
+            self.large_cb.setEnabled(mode in ("instant", "hybrid") and self._downloading is None)
         whisper_on = mode in ("hybrid", "accurate")
         for w in (*self.radios, *self.notes, self.whisper_hdr):
             w.setVisible(whisper_on)
@@ -274,10 +301,11 @@ class ModelDialog(QDialog):
         self.progress.setRange(0, 1000)
         self._speed_samples = []
         if step == "vosk":
-            info = stt_vosk.vosk_info(self.cfg)
+            vcfg = self._vosk_cfg()
+            info = stt_vosk.vosk_info(vcfg)
             self.status.setText(f"Загрузка мгновенного движка ({info.size_mb} МБ)… нужна только один раз.")
             self.progress.setFormat("подключение…")
-            stt_vosk.download_vosk(self.cfg, on_progress=self._signals.vosk_progress.emit,
+            stt_vosk.download_vosk(vcfg, on_progress=self._signals.vosk_progress.emit,
                                    on_done=lambda err: self._signals.finished.emit(err or ""))
             return
         self.status.setText(f"Загрузка {step.repo}… Нужна только один раз; при обрыве загрузка продолжится "
@@ -293,7 +321,7 @@ class ModelDialog(QDialog):
         mode = self.selected_mode()
         if mode in ("hybrid", "accurate"):
             model_manager.activate_model(self.config_path, self.cfg, self.selected())
-        model_manager.set_mode(self.config_path, mode)
+        model_manager.set_mode(self.config_path, mode, self._vosk_large())
         self.accept()
 
     def _tick(self) -> None:
@@ -320,7 +348,7 @@ class ModelDialog(QDialog):
         self._timer.stop()
         step, self._downloading = self._downloading, None
         if error:
-            where = (stt_vosk.vosk_info(self.cfg).url if step == "vosk" else step.repo)
+            where = (stt_vosk.vosk_info(self._vosk_cfg()).url if step == "vosk" else step.repo)
             self.status.setText(f"<span style='color:#c62828'>Не удалось скачать модель: {error}</span><br>"
                                 f"Проверьте интернет и повторите. Источник: {where}. Можно распаковать модель "
                                 f"вручную в {model_manager.models_root(self.cfg)}.")

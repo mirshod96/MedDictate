@@ -209,6 +209,12 @@ def main() -> int:
                     == QMessageBox.StandardButton.Yes:
                 restart_app()
 
+    def show_corrections() -> None:
+        from dictation.ui.corrections_dialog import CorrectionsDialog
+        platform.bring_to_front()
+        CorrectionsDialog(cfg, list(controller.recent_texts),
+                          on_saved=lambda: controller.load_profile(controller.snapshot()["profile"])).exec()
+
     def show_settings() -> None:
         from dictation.ui.settings_dialog import SettingsDialog
         platform.bring_to_front()
@@ -217,7 +223,7 @@ def main() -> int:
     hud_menu = [("Настройки…", show_settings)]
     if server:
         hud_menu.append(("Подключить смартфон (QR-код)…", show_qr))
-    hud_menu += [("Диагностика и модель…", show_model), None,
+    hud_menu += [("Мои исправления…", show_corrections), ("Диагностика и модель…", show_model), None,
                  ("Скрыть панель (вернуть — снова открыть MedDictate)", lambda: hud.hide()), None,
                  (f"Выйти из {APP_NAME}", app.quit)]
     hud = HudWidget(bridge, controller, platform, cfg.hotkeys, show_preview=cfg.privacy.show_preview,
@@ -243,7 +249,8 @@ def main() -> int:
         on_permissions = lambda: show_permission_dialog(platform, platform.check_permissions(request=False))  # noqa: E731
     tray = TrayMenu(app, bridge, controller, hud, on_show_qr=show_qr if server else None,
                     on_permissions=on_permissions,
-                    extra=[("Настройки…", show_settings), ("Диагностика и модель…", show_model),
+                    extra=[("Настройки…", show_settings), ("Мои исправления…", show_corrections),
+                           ("Диагностика и модель…", show_model),
                            ("О программе", lambda: show_about(cfg, controller.recognizer))])
     if cfg.ui.show_hud:
         hud.show()

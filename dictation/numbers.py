@@ -83,6 +83,31 @@ def _parse(tokens: list, i: int):
     return total + group, j
 
 
+_GEN = {"двух": 2, "трех": 3, "четырех": 4, "пяти": 5, "шести": 6, "семи": 7, "восьми": 8, "девяти": 9,
+        "десяти": 10, "одной": 1}
+
+# Дроби собираются уже по цифрам — так одинаково работают и слова Vosk («пять целых две»),
+# и цифры («5 целых 2»), и смешанные формы.
+_ONE = r"(?:\d+|одна|один|одно|одной)"
+_FRAC_UNIT = r"(?:\s+(десят\w*|сот\w*|тысячн\w*))?"
+_RE_DECIMAL = re.compile(
+    rf"(?<![\d,])(\d+)\s+(?:целых|целая|целого|целые|запятая)(?:\s+и)?\s+({_ONE}){_FRAC_UNIT}(?![\d\w])", re.I)
+_RE_AND_TENTHS = re.compile(rf"(?<![\d,])(\d+)\s+и\s+({_ONE})\s+(десят\w*|сот\w*|тысячн\w*)(?![\w])", re.I)
+_RE_TEMP = re.compile(r"(?<![\d,])(3[4-9]|4[0-2])\s+и\s+(\d)(?![\d,]|\s+\d)")
+
+
+def _frac(digits: str, unit: str) -> str:
+    digits = {"одна": "1", "один": "1", "одно": "1", "одной": "1"}.get(digits.lower(), digits)
+    places = 3 if unit and unit.lower().startswith("тысячн") else 2 if unit and unit.lower().startswith("сот") else 0
+    return digits.zfill(places) if places else digits
+
+
+def _join_decimals(text: str) -> str:
+    text = _RE_DECIMAL.sub(lambda m: f"{m.group(1)},{_frac(m.group(2), m.group(3))}", text)
+    text = _RE_AND_TENTHS.sub(lambda m: f"{m.group(1)},{_frac(m.group(2), m.group(3))}", text)
+    return _RE_TEMP.sub(r"\1,\2", text)
+
+
 def normalize_numbers(text: str) -> str:
     if not text:
         return text
@@ -91,30 +116,15 @@ def normalize_numbers(text: str) -> str:
     while i < len(tokens):
         parsed = _parse(tokens, i)
         if parsed is None:
-            out.append(tokens[i])
+            g = _GEN.get(_norm(tokens[i]))
+            # «пять целых двух десятых»: родительный падеж — только в дробной части
+            if g is not None and out and _norm(out[-1]) in ("целых", "целая", "запятая", "и"):
+                out.append(str(g))
+            else:
+                out.append(tokens[i])
             i += 1
             continue
-        value, j = parsed
-        s = str(value)
-        # «X целых Y десятых/сотых» и «X запятая Y» → «X,Y»
-        if j < len(tokens) and _norm(tokens[j]) in ("целых", "целая", "запятая"):
-            frac = _parse(tokens, j + 1) if j + 1 < len(tokens) else None
-            if frac is None and j + 1 < len(tokens) and _norm(tokens[j + 1]) in _LONE_WORDS:
-                frac = (1, j + 2)
-            if frac is not None:
-                fval, k = frac
-                digits = str(fval)
-                if k < len(tokens) and _norm(tokens[k]) in _TENTHS:
-                    digits = digits.zfill(_TENTHS[_norm(tokens[k])])
-                    k += 1
-                s, j = f"{value},{digits}", k
-        # температура: «тридцать шесть и шесть» → 36,6
-        elif (34 <= value <= 42 and j + 1 < len(tokens) and _norm(tokens[j]) == "и"):
-            w = _WORDS.get(_norm(tokens[j + 1]))
-            nxt = _WORDS.get(_norm(tokens[j + 2])) if j + 2 < len(tokens) else None
-            if w and w[1] == "unit" and nxt is None:
-                s, j = f"{value},{w[0]}", j + 2
-        out.append(s)
-        i = j
-    result = " ".join(out)
+        value, i = parsed
+        out.append(str(value))
+    result = _join_decimals(" ".join(out))
     return re.sub(r"(?<=\d) (?=%)", "", result)

@@ -41,8 +41,23 @@ VOSK_MODELS = {
 }
 
 
-def vosk_info(cfg) -> VoskModelInfo:
-    return VOSK_MODELS.get((cfg.language or "ru").split("-")[0].lower(), VOSK_MODELS["ru"])
+# Большие модели: ошибок примерно в 2–2.5 раза меньше, но 1.8 ГБ на диске и до ~16 ГБ памяти
+VOSK_LARGE = {"ru": VoskModelInfo("vosk-model-ru-0.42", 1800)}
+
+
+def lang_of(cfg) -> str:
+    return (cfg.language or "ru").split("-")[0].lower()
+
+
+def has_large(cfg) -> bool:
+    return lang_of(cfg) in VOSK_LARGE
+
+
+def vosk_info(cfg, large: bool = None) -> VoskModelInfo:
+    large = cfg.stt.vosk_large if large is None else large
+    if large and has_large(cfg):
+        return VOSK_LARGE[lang_of(cfg)]
+    return VOSK_MODELS.get(lang_of(cfg), VOSK_MODELS["ru"])
 
 
 def vosk_dir(cfg) -> Path:

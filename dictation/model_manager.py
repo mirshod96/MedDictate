@@ -125,10 +125,12 @@ def activate_model(config_path: Path, cfg: AppConfig, info: ModelInfo) -> None:
     config_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def set_mode(config_path: Path, mode: str) -> None:
+def set_mode(config_path: Path, mode: str, vosk_large: bool = None) -> None:
     """Режим ввода (instant | hybrid | accurate) — в config.json пользователя."""
     raw = json.loads(config_path.read_text(encoding="utf-8"))
     raw.setdefault("stt", {})["mode"] = mode
+    if vosk_large is not None:
+        raw["stt"]["vosk_large"] = bool(vosk_large)
     config_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
 
 

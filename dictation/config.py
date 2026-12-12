@@ -41,6 +41,7 @@ class STTConfig:
     mode: str = "auto"                 # instant — Vosk, слова во время речи | hybrid — Vosk + исправление Whisper |
                                        # accurate — только Whisper (после паузы) | auto — выбрать при первом запуске
     vosk_model: str = ""               # папка модели Vosk ("" — models/vosk/<модель для языка>)
+    vosk_large: bool = False           # большая модель Vosk для русского (1.8 ГБ, точнее, нужно ~16 ГБ памяти)
     backend: str = "auto"              # auto | mlx (Apple Silicon) | faster-whisper (Windows/Linux/Intel Mac)
     mlx_model: str = "mlx-community/whisper-large-v3-turbo"   # репозиторий HF или путь к папке модели MLX
     model: str = "large-v3"            # faster-whisper: tiny…large-v3/large-v3-turbo или путь к папке модели

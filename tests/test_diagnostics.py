@@ -56,6 +56,10 @@ class TestRecommend(unittest.TestCase):
         self.assertEqual(d.recommend(info(apple_silicon=True, ram_gb=16), "mlx", MLX).title, "Large-v3 Turbo")
         self.assertEqual(d.recommend(info(apple_silicon=True, ram_gb=8), "mlx", MLX).title, "Large-v3 Turbo (4-bit)")
 
+    def test_large_vosk_only_with_enough_ram(self):
+        self.assertFalse(d.recommend(info(ram_gb=8), "faster-whisper", FW).vosk_large)
+        self.assertTrue(d.recommend(info(ram_gb=16), "faster-whisper", FW).vosk_large)
+
     def test_recommended_model_exists_in_catalog(self):
         for backend, cat in CATALOG.items():
             for g in (20, 100, 300, 800):

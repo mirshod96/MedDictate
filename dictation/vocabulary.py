@@ -88,3 +88,35 @@ def build_initial_prompt(
         log.info("initial_prompt: вошло %d из %d терминов (лимит %d токенов)",
                  len(chosen), len(terms), max_tokens)
     return _compose(header, chosen)
+
+
+# ---------------------------------------------------------------------------------------------
+# «Мои исправления»: частые ошибки распознавания конкретного врача → правильное написание.
+# Отдельный файл в папке пользователя, подключается ко всем профилям последним (перекрывает словарь).
+# ---------------------------------------------------------------------------------------------
+def corrections_path(cfg) -> Path:
+    return cfg.resolve("data/corrections.json")
+
+
+def load_corrections(cfg) -> dict:
+    p = corrections_path(cfg)
+    if not p.exists():
+        return {}
+    try:
+        return _no_comments(json.loads(p.read_text(encoding="utf-8")).get("replacements", {}))
+    except (json.JSONDecodeError, OSError) as exc:
+        log.error("Не удалось прочитать %s: %s", p, exc)
+        return {}
+
+
+def save_corrections(cfg, pairs: dict) -> Path:
+    p = corrections_path(cfg)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    clean = {" ".join(k.split()).lower(): v.strip() for k, v in pairs.items() if k.strip() and v.strip()}
+    data = {"_описание": "Мои исправления: как распознаётся → как должно быть. Редактируется в меню "
+                         "«Мои исправления…». Действует во всех профилях.",
+            "replacements": clean}
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(p)
+    return p
